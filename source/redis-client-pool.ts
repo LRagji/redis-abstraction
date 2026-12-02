@@ -49,15 +49,17 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     }
 
     private async closeClient(client: redisConnectionType): Promise<void> {
-
-        if (typeof client.quit === "function") {
-            await client.quit();
-        }
         if (typeof client.close === "function") {
             await client.close();
+            return;
+        }
+        if (typeof client.quit === "function") {
+            await client.quit();
+            return;
         }
         if (typeof client.destroy === "function") {
             await client.destroy();
+            return;
         }
     }
 

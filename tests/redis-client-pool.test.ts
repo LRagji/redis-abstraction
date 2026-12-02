@@ -12,6 +12,7 @@ describe('RedisClientPool', () => {
     beforeEach(() => {
         sandbox = sinon.createSandbox();
         mockRedisClient = sandbox.stub({
+            quit: async () => { },
             connect: async () => { },
             close: async () => { },
             destroy: () => { },
@@ -66,7 +67,7 @@ describe('RedisClientPool', () => {
     //     assert.ok(!(await redisClientPool.isClientActive('token1')));
     // });
 
-    test('release should close and destroy client if pool is full', async () => {
+    test('release should close client if pool is full', async () => {
         const pool = new RedisClientPool(createClientStub, 0);
 
         assert.equal(createClientStub.callCount, 0); // No clients should be created initially
@@ -76,7 +77,30 @@ describe('RedisClientPool', () => {
 
         assert.equal(createClientStub.callCount, 1);
         assert.ok(mockRedisClient.close.called);
-        assert.ok(mockRedisClient.destroy.called);
+        assert.ok(mockRedisClient.quit.notCalled);
+        assert.ok(mockRedisClient.destroy.notCalled);
+    });
+
+    test('release should fall back to quit when close is unavailable', async () => {
+        const clientWithoutClose = sandbox.stub({
+            quit: async () => { },
+            connect: async () => { },
+            destroy: () => { },
+            sendCommand: async () => { },
+            multi: () => ({
+                exec: async () => [],
+                execAsPipeline: async () => []
+            }),
+            isOpen: true
+        } as any);
+        createClientStub.returns(clientWithoutClose as any);
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await pool.acquire('token1');
+        await pool.release('token1');
+
+        assert.ok(clientWithoutClose.quit.calledOnce);
+        assert.ok(clientWithoutClose.destroy.notCalled);
     });
 
     test('release should handle release of non-existent token', async () => {
