@@ -1,6 +1,6 @@
 {
   "name": "redis-abstraction",
-  "version": "2.0.14",
+  "version": "2.0.15",
   "description": "A Redis client pool with abstraction to different Redis libraries.",
   "main": "index.js",
   "scripts": {
