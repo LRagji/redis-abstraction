@@ -1,6 +1,12 @@
 /**
-* Interface used to abstract a redis client/connection for this package
-*/
+ * Interface used to abstract a Redis client/connection for this package.
+ */
+/** Options supported by single-command execution. */
+export interface IRunOptions {
+    /** Return bulk string replies as Buffer instead of UTF-8 strings. Defaults to false. */
+    returnBuffers?: boolean;
+}
+
 export interface IRedisClientPool {
     /**
      * This method acquires a redis client instance from a pool of redis clients with token as an identifier/handle.
@@ -12,26 +18,38 @@ export interface IRedisClientPool {
      * @param token A unique string used when acquiring client via {@link acquire} method
      */
     release(token: string): Promise<void>
-    /**
-     * Signals a dispose method to the pool stating no more clients will be needed, do not call any methods post calling shutdown. 
-     */
+     /** Closes the pool when used with JavaScript's async-disposal syntax. */
     [Symbol.asyncDispose](): Promise<void>;
+     /** Closes pooled, active, and subscriber connections. Do not use the pool afterwards. */
     shutdown(): Promise<void>
     /**
-     * Executes a single command on acquired connection.
-     * @param token token string which was used to acquire.
-     * @param commandArgs Array of strings including commands and arguments Eg:["set","key","value"]
-     * @returns Promise of any type.
+      * Executes a single command on an acquired connection.
+      * @param token Token used to acquire the connection.
+      * @param commandArgs Command and arguments, which may include strings or buffers. Eg:["set","key","value"]
+      * @param options Set returnBuffers to true to receive bulk string replies as Buffer values.
+      * @returns The command result. Bulk string replies are UTF-8 strings by default.
      */
-    run(token: string, commandArgs: string[]): Promise<any>
+    run(token: string, commandArgs: Array<string | Buffer>, options?: IRunOptions): Promise<any>
     /**
-     * This method is used to execute a set of commands in one go sequentially on redis side.
-     * @param token token string which was used to acquire.
-     * @param commands Array of array of strings including multiple commands and arguments that needs to be executed in one trip to the server sequentially. Eg:[["set","key","value"],["get","key"]]
-     * @param transaction Boolean value to indicate if to run the commands as transaction on redis or just run them close to each other.
-     * @returns Promise of all results in the commands(any type).
+      * Executes commands sequentially in one trip to Redis.
+      * @param token Token used to acquire the connection.
+      * @param commands Commands and arguments to execute. Eg:[["set","key","value"],["get","key"]]
+      * @param transaction Run commands as a transaction when true, or as a pipeline when false.
+      * @returns Results for the commands.
      */
-    pipeline(token: string, commands: string[][], transaction: boolean): Promise<any>;
+    pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction: boolean): Promise<any>;
+    /**
+    * Subscribes to a channel using the node-redis pool's lazily created, shared subscriber connection.
+    * Repeated subscriptions add listeners. Messages and channel names are delivered as UTF-8 strings.
+    * The ioredis implementation does not currently implement subscriptions.
+     */
+    subscribe(channel: string, listener: (message: string, channel: string) => void): Promise<void>;
+    /**
+     * Removes every listener registered for the channel. With node-redis, this is a no-op before the
+     * subscriber connection is created; otherwise the connection stays open until shutdown().
+     * The ioredis implementation does not currently implement unsubscription.
+     */
+    unsubscribe(channel: string): Promise<void>;
     /**
      * This method is used to execute a lua script on redis connection.
      * @param token token string which was used to acquire.
@@ -51,5 +69,4 @@ export interface IRedisClientPool {
      * This method should initialize the pool and all the required resources before acquiring any client. Call this method before calling any method.
      */
     initialize(): Promise<void>;
-
 }

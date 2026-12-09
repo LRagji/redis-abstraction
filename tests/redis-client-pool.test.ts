@@ -17,12 +17,16 @@ describe('RedisClientPool', () => {
             close: async () => { },
             destroy: () => { },
             sendCommand: async () => { },
+            subscribe: async () => { },
+            unsubscribe: async () => { },
             multi: () => ({
+                addCommand: () => { },
                 exec: async () => [],
                 execAsPipeline: async () => []
             }),
             isOpen: true
         } as any);
+        mockRedisClient.connect.resolves();
         createClientStub = sandbox.stub().returns(mockRedisClient as any)
     });
 
@@ -40,6 +44,14 @@ describe('RedisClientPool', () => {
         const pool = new RedisClientPool(createClientStub, 5);
         await pool.initialize();
         assert.equal(mockRedisClient.connect.callCount, 5);
+    });
+
+    test('initialize should swallow individual connection errors', async () => {
+        mockRedisClient.connect.onFirstCall().rejects(new Error('connection failed'));
+        const pool = new RedisClientPool(createClientStub, 2);
+
+        await assert.doesNotReject(pool.initialize());
+        assert.equal(mockRedisClient.connect.callCount, 2);
     });
 
     // test('acquire should move client from pool to active', async () => {
@@ -103,10 +115,105 @@ describe('RedisClientPool', () => {
         assert.ok(clientWithoutClose.destroy.notCalled);
     });
 
+    test('release should fall back to destroy when close and quit are unavailable', async () => {
+        const destroyOnlyClient = { connect: sandbox.stub().resolves(), destroy: sandbox.stub() } as any;
+        createClientStub.returns(destroyOnlyClient);
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await pool.acquire('token1');
+        await pool.release('token1');
+
+        sinon.assert.calledOnce(destroyOnlyClient.destroy);
+    });
+
     test('release should handle release of non-existent token', async () => {
         const pool = new RedisClientPool(createClientStub, 0);
         const result = await pool.release('nonexistent');
         assert.equal(result, undefined);
+    });
+
+    test('run should pass type mapping when returnBuffers is enabled', async () => {
+        mockRedisClient.sendCommand.resolves(Buffer.from('value'));
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token1');
+
+        const result = await pool.run('token1', ['GET', 'key'], { returnBuffers: true });
+
+        assert.ok(Buffer.isBuffer(result));
+        sinon.assert.calledOnceWithExactly(mockRedisClient.sendCommand, ['GET', 'key'], {
+            typeMapping: { 36: Buffer }
+        });
+    });
+
+    test('run should use default string response mapping', async () => {
+        mockRedisClient.sendCommand.resolves('value');
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token1');
+
+        const result = await pool.run('token1', ['GET', 'key']);
+
+        assert.equal(result, 'value');
+        sinon.assert.calledOnceWithExactly(mockRedisClient.sendCommand, ['GET', 'key']);
+    });
+
+    test('subscribe should share one subscriber connection across concurrent calls', async () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+        const listener = () => { };
+
+        await Promise.all([
+            pool.subscribe('channel', listener),
+            pool.subscribe('channel', listener)
+        ]);
+
+        assert.equal(createClientStub.callCount, 1);
+        sinon.assert.calledOnce(mockRedisClient.connect);
+        sinon.assert.calledTwice(mockRedisClient.subscribe);
+    });
+
+    test('subscribe should retry after subscriber connection failure', async () => {
+        const failedSubscriber = {
+            connect: sandbox.stub().rejects(new Error('connection failed')),
+            destroy: sandbox.stub()
+        } as any;
+        const nextSubscriber = {
+            connect: sandbox.stub().resolves(),
+            subscribe: sandbox.stub().resolves()
+        } as any;
+        createClientStub.onFirstCall().returns(failedSubscriber);
+        createClientStub.onSecondCall().returns(nextSubscriber);
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await assert.rejects(pool.subscribe('channel', () => { }), /connection failed/);
+        await pool.subscribe('channel', () => { });
+
+        assert.equal(createClientStub.callCount, 2);
+        sinon.assert.calledOnce(failedSubscriber.destroy);
+        sinon.assert.calledOnce(nextSubscriber.connect);
+    });
+
+    test('unsubscribe should do nothing before a subscriber is created', async () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await assert.doesNotReject(pool.unsubscribe('channel'));
+        assert.equal(createClientStub.callCount, 0);
+    });
+
+    test('unsubscribe should remove all listeners for the channel', async () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+        await pool.subscribe('channel', () => { });
+
+        await pool.unsubscribe('channel');
+
+        sinon.assert.calledOnceWithExactly(mockRedisClient.unsubscribe, 'channel');
+    });
+
+    test('shutdown should close the subscriber connection', async () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+        await pool.subscribe('channel', () => { });
+
+        await pool.shutdown();
+
+        sinon.assert.calledOnce(mockRedisClient.close);
     });
 
     // test('shutdown should close all clients and clear pools', async () => {

@@ -162,6 +162,22 @@ describe('IORedisClientPool', () => {
                 assert.strictEqual(stubbedRedisInstance.call.callCount, 0);
             });
         })
+
+        it('should reject returnBuffers option', async () => {
+            const target = new IORedisClientPool(redisFactory, 0);
+            await assert.rejects(
+                target.run('token', ['get', 'key'], { returnBuffers: true }),
+                /returnBuffers is not supported by IORedisClientPool/
+            );
+        })
+    })
+
+    describe('calling subscribe and unsubscribe', () => {
+        it('should reject as unimplemented', async () => {
+            const target = new IORedisClientPool(redisFactory, 0);
+            await assert.rejects(target.subscribe('channel', () => { }), /Method not implemented\./);
+            await assert.rejects(target.unsubscribe('channel'), /Method not implemented\./);
+        })
     })
 
     describe('calling pipeline', () => {
