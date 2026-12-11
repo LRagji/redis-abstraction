@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
-import { IRedisClientPool } from "./i-redis-client-pool";
+import { IRedisClientPool, IRunOptions } from "./i-redis-client-pool";
 import { TIORedisCommonCommands } from "./t-ioredis-common-commands";
 
 function createInstance<T>(c: new (...args: any) => T, args: any[] = []): T { return new c(...args); }
@@ -69,20 +69,24 @@ export class IORedisClientPool<redisConnectionType extends TIORedisCommonCommand
         }
     }
 
-    public async run(token: string, commandArgs: any) {
+    public async run(token: string, commandArgs: Array<string | Buffer>, options?: IRunOptions) {
+        if (options?.returnBuffers === true) {
+            throw new Error("returnBuffers is not supported by IORedisClientPool");
+        }
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        return await redisClient.call(commandArgs.shift(), ...commandArgs);
+        return await redisClient.call(commandArgs.shift() as string, ...commandArgs);
     }
 
-    public async pipeline(token: string, commands: string[][], transaction = true) {
+    public async pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction = true) {
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        const result = (transaction === true ? await redisClient.multi(commands).exec() : await redisClient.pipeline(commands).exec()) ?? [];
+        const ioredisCommands = commands as string[][];
+        const result = (transaction === true ? await redisClient.multi(ioredisCommands).exec() : await redisClient.pipeline(ioredisCommands).exec()) ?? [];
         return result.map(r => {
             let err = r[0];
             if (err != null) {
@@ -90,6 +94,14 @@ export class IORedisClientPool<redisConnectionType extends TIORedisCommonCommand
             }
             return r[1];
         });
+    }
+
+    public async subscribe(channel: string, listener: (message: string, channel: string) => void): Promise<void> {
+        throw new Error("Method not implemented.");
+    }
+
+    public async unsubscribe(channel: string): Promise<void> {
+        throw new Error("Method not implemented.");
     }
 
     public async script(token: string, filePath: string, keys: string[], args: any[]) {

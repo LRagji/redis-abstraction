@@ -61,6 +61,20 @@ test('RedisClientPool: run a command', async () => {
     await nodeRedisPool.release(token);
 });
 
+test('RedisClientPool: return bulk strings as buffers when requested', async () => {
+    const token = nodeRedisPool.generateUniqueToken('test');
+    await nodeRedisPool.acquire(token);
+    await nodeRedisPool.run(token, ['set', 'buffer-value', 'hello']);
+
+    const stringValue = await nodeRedisPool.run(token, ['get', 'buffer-value']);
+    const bufferValue = await nodeRedisPool.run(token, ['get', 'buffer-value'], { returnBuffers: true });
+
+    assert.equal(stringValue, 'hello');
+    assert.ok(Buffer.isBuffer(bufferValue));
+    assert.equal(bufferValue.toString('utf8'), 'hello');
+    await nodeRedisPool.release(token);
+});
+
 test('RedisClientPool: run pipeline commands', async () => {
     const token = nodeRedisPool.generateUniqueToken('test');
     await nodeRedisPool.acquire(token);
