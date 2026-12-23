@@ -70,14 +70,18 @@ export class IORedisClientPool<redisConnectionType extends TIORedisCommonCommand
     }
 
     public async run(token: string, commandArgs: Array<string | Buffer>, options?: IRunOptions) {
-        if (options?.returnBuffers === true) {
-            throw new Error("returnBuffers is not supported by IORedisClientPool");
-        }
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        return await redisClient.call(commandArgs.shift() as string, ...commandArgs);
+        const [commandName, ...args] = commandArgs;
+        if (typeof commandName !== 'string') {
+            throw new Error("Redis command name must be a string");
+        }
+        if (options?.returnBuffers === true) {
+            return await redisClient.callBuffer(commandName, ...args);
+        }
+        return await redisClient.call(commandName, ...args);
     }
 
     public async pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction = true) {
@@ -96,13 +100,6 @@ export class IORedisClientPool<redisConnectionType extends TIORedisCommonCommand
         });
     }
 
-    public async subscribe(channel: string, listener: (message: string, channel: string) => void): Promise<void> {
-        throw new Error("Method not implemented.");
-    }
-
-    public async unsubscribe(channel: string): Promise<void> {
-        throw new Error("Method not implemented.");
-    }
 
     public async script(token: string, filePath: string, keys: string[], args: any[]) {
         const redisClient = this.activeRedisClients.get(token);

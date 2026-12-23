@@ -7,6 +7,7 @@ interface IIORedisRequiredCommands {
     exec(): Promise<(Error | null | any)[] | null>;
     defineCommand(commandName: string, definition: { lua: string }): void;
     call(commandName: string, ...args: any[]): Promise<any>;
+    callBuffer(commandName: string, ...args: any[]): Promise<any>;
 }
 
 type TExclusion<T> = {

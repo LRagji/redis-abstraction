@@ -12,7 +12,6 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     private totalConnectionCounter = 0;
     private poolRedisClients: redisConnectionType[];
     private activeRedisClients: Map<string, redisConnectionType>;
-    private subscriberClientPromise: Promise<redisConnectionType> | undefined;
 
     constructor(private readonly redisConnectionCreator: () => redisConnectionType, private idlePoolSize = 6,
         private readonly nodeFSModule: typeof fs = fs,
@@ -66,53 +65,10 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
         }
     }
 
-    private getSubscriberClient(): Promise<redisConnectionType> {
-        if (this.subscriberClientPromise === undefined) {
-            const subscriberClientPromise = (async () => {
-                const subscriber = this.redisConnectionCreator();
-                try {
-                    await subscriber.connect();
-                    this.totalConnectionCounter += 1;
-                    return subscriber;
-                } catch (error) {
-                    if (typeof subscriber.destroy === "function") {
-                        subscriber.destroy();
-                    }
-                    throw error;
-                }
-            })();
-            this.subscriberClientPromise = subscriberClientPromise;
-            // Share the in-flight connection attempt and allow retries after a connection failure.
-            subscriberClientPromise.catch(() => {
-                if (this.subscriberClientPromise === subscriberClientPromise) {
-                    this.subscriberClientPromise = undefined;
-                }
-            });
-        }
-        return this.subscriberClientPromise;
-    }
-
-    public async subscribe(channel: string, listener: (message: string, channel: string) => void): Promise<void> {
-        const subscriber = await this.getSubscriberClient();
-        await subscriber.subscribe(channel, listener);
-    }
-
-    public async unsubscribe(channel: string): Promise<void> {
-        if (this.subscriberClientPromise === undefined) {
-            return;
-        }
-        const subscriber = await this.subscriberClientPromise;
-        await subscriber.unsubscribe(channel);
-    }
 
     public async shutdown(): Promise<void> {
-        const subscriberClientPromise = this.subscriberClientPromise;
-        this.subscriberClientPromise = undefined;
         const waitHandles: Promise<void>[] = [...this.poolRedisClients, ...Array.from(this.activeRedisClients.values())]
             .map(client => this.closeClient(client));
-        if (subscriberClientPromise !== undefined) {
-            waitHandles.push(subscriberClientPromise.then(client => this.closeClient(client)));
-        }
         await Promise.allSettled(waitHandles);
 
         this.poolRedisClients = [];

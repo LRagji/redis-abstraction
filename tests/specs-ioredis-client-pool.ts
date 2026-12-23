@@ -23,6 +23,7 @@ describe('IORedisClientPool', () => {
                 quit: sinon.stub().resolves({}),
                 disconnect: sinon.stub(),
                 call: sinon.stub(),
+                callBuffer: sinon.stub(),
                 multi: sinon.stub().returns({ exec: sinon.stub().returns([[null, multiResult]]) }),
                 pipeline: sinon.stub().returns({ exec: sinon.stub().returns([[null, pipelineResult]]) }),
                 defineCommand: sinon.stub()
@@ -163,22 +164,20 @@ describe('IORedisClientPool', () => {
             });
         })
 
-        it('should reject returnBuffers option', async () => {
-            const target = new IORedisClientPool(redisFactory, 0);
-            await assert.rejects(
-                target.run('token', ['get', 'key'], { returnBuffers: true }),
-                /returnBuffers is not supported by IORedisClientPool/
-            );
+        it('should invoke callBuffer when returnBuffers is enabled', async () => {
+            const target = new IORedisClientPool(redisFactory, 1);
+            const commandArgs: Array<string | Buffer> = ['get', 'key'];
+            await target.acquire('token');
+
+            await target.run('token', commandArgs, { returnBuffers: true });
+
+            const redisClientStub = redisFactory.returnValues[0];
+            sinon.assert.calledOnceWithExactly(redisClientStub.callBuffer, 'get', 'key');
+            sinon.assert.notCalled(redisClientStub.call);
+            assert.deepStrictEqual(commandArgs, ['get', 'key']);
         })
     })
 
-    describe('calling subscribe and unsubscribe', () => {
-        it('should reject as unimplemented', async () => {
-            const target = new IORedisClientPool(redisFactory, 0);
-            await assert.rejects(target.subscribe('channel', () => { }), /Method not implemented\./);
-            await assert.rejects(target.unsubscribe('channel'), /Method not implemented\./);
-        })
-    })
 
     describe('calling pipeline', () => {
         it('should invoke redis multi method when transaction is set to true', async () => {

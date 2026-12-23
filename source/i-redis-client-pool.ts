@@ -20,7 +20,7 @@ export interface IRedisClientPool {
     release(token: string): Promise<void>
      /** Closes the pool when used with JavaScript's async-disposal syntax. */
     [Symbol.asyncDispose](): Promise<void>;
-     /** Closes pooled, active, and subscriber connections. Do not use the pool afterwards. */
+    /** Closes pooled and active connections. Do not use the pool afterwards. */
     shutdown(): Promise<void>
     /**
       * Executes a single command on an acquired connection.
@@ -38,18 +38,6 @@ export interface IRedisClientPool {
       * @returns Results for the commands.
      */
     pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction: boolean): Promise<any>;
-    /**
-    * Subscribes to a channel using the node-redis pool's lazily created, shared subscriber connection.
-    * Repeated subscriptions add listeners. Messages and channel names are delivered as UTF-8 strings.
-    * The ioredis implementation does not currently implement subscriptions.
-     */
-    subscribe(channel: string, listener: (message: string, channel: string) => void): Promise<void>;
-    /**
-     * Removes every listener registered for the channel. With node-redis, this is a no-op before the
-     * subscriber connection is created; otherwise the connection stays open until shutdown().
-     * The ioredis implementation does not currently implement unsubscription.
-     */
-    unsubscribe(channel: string): Promise<void>;
     /**
      * This method is used to execute a lua script on redis connection.
      * @param token token string which was used to acquire.
