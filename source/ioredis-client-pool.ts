@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 import { IRedisClientPool, IRunOptions } from "./i-redis-client-pool";
-import { TIORedisCommonCommands } from "./t-ioredis-common-commands";
+import { TIORedisCommonCommands, TIORedisExecResult } from "./t-ioredis-common-commands";
 
 function createInstance<T>(c: new (...args: any) => T, args: any[] = []): T { return new c(...args); }
 
@@ -89,7 +89,7 @@ export class IORedisClientPool<redisConnectionType extends TIORedisCommonCommand
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        let result: (Error | null | any)[] | null;
+        let result: TIORedisExecResult;
         if (options?.returnBuffers === true) {
             const batch = transaction === true ? redisClient.multi([]) : redisClient.pipeline([]);
             for (const [commandName, ...args] of commands) {
