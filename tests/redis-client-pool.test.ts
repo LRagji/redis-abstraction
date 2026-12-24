@@ -175,6 +175,110 @@ describe('RedisClientPool', () => {
         assert.strictEqual(Buffer.isBuffer(result[0]), true);
     });
 
+    test('pipeline should execute a transaction with default response mapping', async () => {
+        const pipelineContext = {
+            addCommand: sandbox.stub(),
+            exec: sandbox.stub().resolves(['value']),
+            execAsPipeline: sandbox.stub().resolves(['pipeline-value'])
+        };
+        mockRedisClient.multi.returns(pipelineContext as any);
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token1');
+
+        const result = await pool.pipeline('token1', [['GET', 'key']], true);
+
+        assert.deepEqual(result, ['value']);
+        sinon.assert.notCalled(mockRedisClient.withCommandOptions);
+        sinon.assert.calledOnce(pipelineContext.exec);
+    });
+
+    test('pipeline should execute a non-transaction pipeline', async () => {
+        const pipelineContext = {
+            addCommand: sandbox.stub(),
+            exec: sandbox.stub().resolves(['transaction-value']),
+            execAsPipeline: sandbox.stub().resolves(['pipeline-value'])
+        };
+        mockRedisClient.multi.returns(pipelineContext as any);
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token1');
+
+        const result = await pool.pipeline('token1', [['GET', 'key']], false);
+
+        assert.deepEqual(result, ['pipeline-value']);
+        sinon.assert.calledOnce(pipelineContext.execAsPipeline);
+    });
+
+    test('acquire should reconnect a client that is not open and ready', async () => {
+        (mockRedisClient as any).isOpen = false;
+        (mockRedisClient as any).isReady = false;
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await pool.acquire('token1');
+
+        sinon.assert.calledOnce(mockRedisClient.connect);
+    });
+
+    test('release should return an active client to the idle pool', async () => {
+        const pool = new RedisClientPool(createClientStub, 1);
+
+        await pool.acquire('token1');
+        await pool.release('token1');
+
+        assert.equal(mockRedisClient.close.callCount, 0);
+        assert.equal(mockRedisClient.quit.callCount, 0);
+        assert.equal(mockRedisClient.destroy.callCount, 0);
+    });
+
+    test('shutdown should close pooled and active clients', async () => {
+        const pool = new RedisClientPool(createClientStub, 2);
+        await pool.acquire('token1');
+
+        await pool.shutdown();
+
+        assert.equal(mockRedisClient.close.callCount, 2);
+    });
+
+    test('asyncDispose should delegate to shutdown', async () => {
+        const pool = new RedisClientPool(createClientStub, 1);
+
+        await pool[Symbol.asyncDispose]();
+
+        sinon.assert.calledOnce(mockRedisClient.close);
+    });
+
+    test('run should reject when the token was not acquired', async () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await assert.rejects(
+            pool.run('missing-token', ['GET', 'key']),
+            /Please acquire a client/
+        );
+    });
+
+    test('pipeline should reject when the token was not acquired', async () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await assert.rejects(
+            pool.pipeline('missing-token', [['GET', 'key']], true),
+            /Please acquire a client/
+        );
+    });
+
+    test('script should report that it is not implemented', async () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        assert.throws(
+            () => pool.script('token1', 'script.lua', [], []),
+            /Method not implemented\./
+        );
+    });
+
+    test('generateUniqueToken should include the supplied prefix', () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        assert.match(pool.generateUniqueToken('test'), /^test-/);
+    });
+
 
     // test('shutdown should close all clients and clear pools', async () => {
     //     await redisClientPool.acquire('token1');
