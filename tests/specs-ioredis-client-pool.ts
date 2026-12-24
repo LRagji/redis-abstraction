@@ -276,6 +276,99 @@ describe('IORedisClientPool', () => {
         })
     })
 
+    describe('calling lifecycle and factory helpers', () => {
+        it('should initialize without opening lazy ioredis connections', async () => {
+            const target = new IORedisClientPool(redisFactory, 0);
+            await target.initialize();
+        })
+
+        it('should shutdown pooled and active clients', async () => {
+            const target = new IORedisClientPool(redisFactory, 2);
+            await target.acquire('token');
+            await target.shutdown();
+
+            redisFactory.returnValues.forEach((client: any) => {
+                sinon.assert.calledOnce(client.quit);
+                sinon.assert.calledOnce(client.disconnect);
+            });
+        })
+
+        it('should dispose through asyncDispose', async () => {
+            const target = new IORedisClientPool(redisFactory, 1);
+            const shutdown = sinon.spy(target, 'shutdown');
+
+            await target[Symbol.asyncDispose]();
+
+            sinon.assert.calledOnce(shutdown);
+        })
+
+        it('should reject a command with a non-string command name', async () => {
+            const target = new IORedisClientPool(redisFactory, 1);
+            await target.acquire('token');
+
+            await assert.rejects(target.run('token', [Buffer.from('get'), 'key']));
+        })
+
+        it('should reject a pipeline with a non-string command name', async () => {
+            const target = new IORedisClientPool(redisFactory, 1);
+            await target.acquire('token');
+
+            await assert.rejects(target.pipeline('token', [[Buffer.from('get'), 'key']], true, { returnBuffers: true }));
+        })
+
+        it('should report pool information and reset the peak counter', async () => {
+            const target = new IORedisClientPool(redisFactory, 2);
+            await target.acquire('token');
+
+            const first = target.info();
+            const second = target.info();
+
+            assert.strictEqual(first['Idle Size'], 2);
+            assert.strictEqual(first['Current Active'], 1);
+            assert.strictEqual(first['Pooled Connection'], 1);
+            assert.strictEqual(first['Peak Connections'], 2);
+            assert.strictEqual(second['Peak Connections'], 0);
+        })
+
+        it('should create a standalone client from one connection detail', () => {
+            const instanceInjection = sinon.stub().returns('redis-client');
+            const redisClass = function RedisClass() { } as any;
+            const clusterClass = function ClusterClass() { } as any;
+
+            const result = IORedisClientPool.IORedisClientClusterFactory(
+                ['redis://localhost'], redisClass, clusterClass, () => ({}), instanceInjection
+            );
+
+            assert.strictEqual(result, 'redis-client');
+            sinon.assert.calledOnceWithExactly(instanceInjection, redisClass, ['redis://localhost']);
+        })
+
+        it('should create a cluster client for multiple connection details', () => {
+            const instanceInjection = sinon.stub().returns('cluster-client');
+            const redisClass = function RedisClass() { } as any;
+            const clusterClass = function ClusterClass() { } as any;
+            const parseURL = sinon.stub().returns({ password: 'secret' });
+
+            const result = IORedisClientPool.IORedisClientClusterFactory(
+                ['rediss://one', 'rediss://two'], redisClass, clusterClass, parseURL, instanceInjection
+            );
+
+            assert.strictEqual(result, 'cluster-client');
+            sinon.assert.calledOnceWithExactly(parseURL, 'rediss://one');
+            sinon.assert.calledOnce(instanceInjection);
+            assert.strictEqual(instanceInjection.firstCall.args[0], clusterClass);
+            assert.deepStrictEqual(instanceInjection.firstCall.args[1][0], ['rediss://one', 'rediss://two']);
+            assert.deepStrictEqual(instanceInjection.firstCall.args[1][1].redisOptions.tls, {});
+        })
+
+        it('should reject empty connection details', () => {
+            assert.throws(
+                () => IORedisClientPool.IORedisClientClusterFactory([], function RedisClass() { } as any, function ClusterClass() { } as any, () => ({})),
+                /cannot be empty/
+            );
+        })
+    })
+
     // describe('info', () => {
     //     it('should return radis connection details with default idle pool size', async () => {
     //         const redisStub = sinon.stub().returns({ call: sinon.stub() });

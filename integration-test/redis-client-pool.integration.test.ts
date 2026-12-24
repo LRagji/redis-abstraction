@@ -40,10 +40,18 @@ before(async () => {
 });
 
 after(async () => {
-    await nodeRedisPool.shutdown();
-    await redisContainer1.stop();
-    await ioRedisPool.shutdown();
-    await redisContainer2.stop();
+    if (nodeRedisPool !== undefined) {
+        await nodeRedisPool.shutdown();
+    }
+    if (redisContainer1 !== undefined) {
+        await redisContainer1.stop();
+    }
+    if (ioRedisPool !== undefined) {
+        await ioRedisPool.shutdown();
+    }
+    if (redisContainer2 !== undefined) {
+        await redisContainer2.stop();
+    }
 });
 
 test('RedisClientPool: acquire and release a client', async () => {
