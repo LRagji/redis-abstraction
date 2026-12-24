@@ -18,7 +18,6 @@ interface IIORedisBatchCommands {
 type TExclusion<T> = {
     [key in Exclude<string, keyof T>]: (argsLength: number, ...args: any[]) => Promise<any>;
 }
-
 export type TIORedisExecResult = Array<[error: Error | null, result: unknown]> | null;
 
 /**
