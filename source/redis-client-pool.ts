@@ -66,10 +66,9 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
         }
     }
 
-
     public async shutdown(): Promise<void> {
-        const waitHandles: Promise<void>[] = [...this.poolRedisClients, ...Array.from(this.activeRedisClients.values())]
-            .map(client => this.closeClient(client));
+        const waitHandles = [...this.poolRedisClients, ...Array.from(this.activeRedisClients.values())]
+            .map(async _ => this.closeClient(_));
         await Promise.allSettled(waitHandles);
 
         this.poolRedisClients = [];
