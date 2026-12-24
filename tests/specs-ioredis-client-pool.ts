@@ -187,7 +187,7 @@ describe('IORedisClientPool', () => {
             const target = new IORedisClientPool(redisFactory, 1);
             await target.acquire('token');
 
-            const transaction = redisFactory.returnValues[0].multi.returnValues[0];
+            const transaction = redisFactory.returnValues[0].multi();
             transaction.exec.resolves([[null, Buffer.from('value')]]);
 
             const result = await target.pipeline('token', [['get', 'key'], ['hget', 'hash', 'field']], true, { returnBuffers: true });
@@ -201,7 +201,7 @@ describe('IORedisClientPool', () => {
             const target = new IORedisClientPool(redisFactory, 1);
             await target.acquire('token');
 
-            const pipeline = redisFactory.returnValues[0].pipeline.returnValues[0];
+            const pipeline = redisFactory.returnValues[0].pipeline();
             pipeline.exec.resolves([[null, Buffer.from('value')]]);
 
             const result = await target.pipeline('token', [['get', 'key']], false, { returnBuffers: true });

@@ -26,6 +26,7 @@ describe('RedisClientPool', () => {
             isOpen: true
         } as any);
         mockRedisClient.connect.resolves();
+        mockRedisClient.withCommandOptions.returns(mockRedisClient as any);
         createClientStub = sandbox.stub().returns(mockRedisClient as any)
     });
 
