@@ -84,12 +84,26 @@ export class IORedisClientPool<redisConnectionType extends TIORedisCommonCommand
         return await redisClient.call(commandName, ...args);
     }
 
-    public async pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction = true) {
+    public async pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction = true, options?: IRunOptions) {
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        const result = (transaction === true ? await redisClient.multi(commands as string[][]).exec() : await redisClient.pipeline(ioredisCommands).exec()) ?? [];
+        let result: (Error | null | any)[] | null;
+        if (options?.returnBuffers === true) {
+            const batch = transaction === true ? redisClient.multi([]) : redisClient.pipeline([]);
+            for (const [commandName, ...args] of commands) {
+                if (typeof commandName !== 'string') {
+                    throw new Error("Redis command name must be a string");
+                }
+                batch.callBuffer(commandName, ...args);
+            }
+            result = await batch.exec();
+        }
+        else {
+            result = transaction === true ? await redisClient.multi(commands).exec() : await redisClient.pipeline(commands).exec();
+        }
+        result ??= [];
         return result.map(r => {
             let err = r[0];
             if (err != null) {

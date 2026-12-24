@@ -35,10 +35,11 @@ export interface IRedisClientPool {
       * Executes commands sequentially in one trip to Redis.
       * @param token Token used to acquire the connection.
       * @param commands Commands and arguments to execute. Eg:[["set","key","value"],["get","key"]]
-      * @param transaction Run commands as a transaction when true, or as a pipeline when false.
+     * @param transaction Run commands as a transaction when true, or as a pipeline when false.
+     * @param options Set returnBuffers to true to receive bulk string replies as Buffer values.
       * @returns Results for the commands.
      */
-    pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction: boolean): Promise<any>;
+    pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction: boolean, options?: IRunOptions): Promise<any>;
     /**
      * This method is used to execute a lua script on redis connection.
      * @param token token string which was used to acquire.

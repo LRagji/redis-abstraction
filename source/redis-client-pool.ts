@@ -88,13 +88,16 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
         return await redisClient.sendCommand(commandArgs);
     }
 
-    public async pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction: boolean): Promise<any> {
+    public async pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction: boolean, options?: IRunOptions): Promise<any> {
 
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        const transactionContext = redisClient.multi();
+        const commandClient = options?.returnBuffers === true
+            ? redisClient.withCommandOptions({ typeMapping: { [RESP_BLOB_STRING]: Buffer } })
+            : redisClient;
+        const transactionContext = commandClient.multi();
         for (const cmd of commands) {
             // @ts-ignore
             transactionContext.addCommand(cmd);

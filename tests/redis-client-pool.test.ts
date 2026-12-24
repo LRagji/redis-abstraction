@@ -17,6 +17,7 @@ describe('RedisClientPool', () => {
             close: async () => { },
             destroy: () => { },
             sendCommand: async () => { },
+            withCommandOptions: () => mockRedisClient,
             multi: () => ({
                 addCommand: () => { },
                 exec: async () => [],
@@ -152,6 +153,25 @@ describe('RedisClientPool', () => {
 
         assert.equal(result, 'value');
         sinon.assert.calledOnceWithExactly(mockRedisClient.sendCommand, ['GET', 'key']);
+    });
+
+    test('pipeline should pass type mapping when returnBuffers is enabled', async () => {
+        const pipelineContext = {
+            addCommand: sandbox.stub(),
+            exec: sandbox.stub().resolves([Buffer.from('value')]),
+            execAsPipeline: sandbox.stub().resolves([Buffer.from('value')])
+        };
+        mockRedisClient.multi.returns(pipelineContext as any);
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token1');
+
+        const result = await pool.pipeline('token1', [['GET', 'key']], true, { returnBuffers: true });
+
+        sinon.assert.calledOnceWithExactly(mockRedisClient.withCommandOptions, {
+            typeMapping: { 36: Buffer }
+        });
+        sinon.assert.calledOnceWithExactly(pipelineContext.addCommand, ['GET', 'key']);
+        assert.strictEqual(Buffer.isBuffer(result[0]), true);
     });
 
 

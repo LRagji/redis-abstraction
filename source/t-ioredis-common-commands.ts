@@ -2,12 +2,12 @@
 interface IIORedisRequiredCommands {
     quit(): Promise<void>;
     disconnect(): void;
-    multi(commands: string[][]): this;
-    pipeline(commands: string[][]): this;
+    multi(commands: Array<Array<string | Buffer>>): this;
+    pipeline(commands: Array<Array<string | Buffer>>): this;
     exec(): Promise<(Error | null | any)[] | null>;
     defineCommand(commandName: string, definition: { lua: string }): void;
     call(commandName: string, ...args: any[]): Promise<any>;
-    callBuffer(commandName: string, ...args: any[]): Promise<any>;
+    callBuffer(commandName: string, ...args: any[]): any;
 }
 
 type TExclusion<T> = {

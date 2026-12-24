@@ -100,6 +100,20 @@ test('RedisClientPool: run transaction pipeline', async () => {
     await nodeRedisPool.release(token);
 });
 
+test('RedisClientPool: return pipeline bulk strings as buffers when requested', async () => {
+    const token = nodeRedisPool.generateUniqueToken('test');
+    await nodeRedisPool.acquire(token);
+    await nodeRedisPool.run(token, ['set', 'pipeline-buffer-value', 'hello']);
+
+    const results = await nodeRedisPool.pipeline(token, [
+        ['get', 'pipeline-buffer-value']
+    ], false, { returnBuffers: true });
+
+    assert.ok(Buffer.isBuffer(results[0]));
+    assert.equal(results[0].toString('utf8'), 'hello');
+    await nodeRedisPool.release(token);
+});
+
 test('IORedisClientPool: acquire and release a client', async () => {
     const token = ioRedisPool.generateUniqueToken('test');
     await ioRedisPool.acquire(token);
@@ -137,5 +151,19 @@ test('IORedisClientPool: run transaction pipeline', async () => {
         ['get', 'x']
     ], true);
     assert.equal(results[1], '10');
+    await ioRedisPool.release(token);
+});
+
+test('IORedisClientPool: return pipeline bulk strings as buffers when requested', async () => {
+    const token = ioRedisPool.generateUniqueToken('test');
+    await ioRedisPool.acquire(token);
+    await ioRedisPool.run(token, ['set', 'pipeline-buffer-value', 'hello']);
+
+    const results = await ioRedisPool.pipeline(token, [
+        ['get', 'pipeline-buffer-value']
+    ], false, { returnBuffers: true });
+
+    assert.ok(Buffer.isBuffer(results[0]));
+    assert.equal(results[0].toString('utf8'), 'hello');
     await ioRedisPool.release(token);
 });
