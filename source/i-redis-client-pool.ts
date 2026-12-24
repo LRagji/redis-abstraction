@@ -18,9 +18,10 @@ export interface IRedisClientPool {
      * @param token A unique string used when acquiring client via {@link acquire} method
      */
     release(token: string): Promise<void>
-     /** Closes the pool when used with JavaScript's async-disposal syntax. */
+    /**
+     * Signals a dispose method to the pool stating no more clients will be needed, do not call any methods post calling shutdown. 
+     */
     [Symbol.asyncDispose](): Promise<void>;
-    /** Closes pooled and active connections. Do not use the pool afterwards. */
     shutdown(): Promise<void>
     /**
       * Executes a single command on an acquired connection.
@@ -57,4 +58,5 @@ export interface IRedisClientPool {
      * This method should initialize the pool and all the required resources before acquiring any client. Call this method before calling any method.
      */
     initialize(): Promise<void>;
+
 }

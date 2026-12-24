@@ -22,7 +22,8 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     }
 
     public async initialize(): Promise<void> {
-        await Promise.all(this.poolRedisClients.map(client => client.connect().catch(() => undefined)));
+        const initHandles = this.poolRedisClients.map(async _ => { await _.connect(); });
+        await Promise.allSettled(initHandles);
     }
 
     public async acquire(token: string): Promise<void> {
@@ -96,7 +97,8 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
         }
         const transactionContext = redisClient.multi();
         for (const cmd of commands) {
-            (transactionContext as any).addCommand(cmd);
+            // @ts-ignore
+            transactionContext.addCommand(cmd);
         }
         return transaction === true ? await transactionContext.exec() : await transactionContext.execAsPipeline();
     }

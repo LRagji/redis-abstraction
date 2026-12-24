@@ -89,8 +89,7 @@ export class IORedisClientPool<redisConnectionType extends TIORedisCommonCommand
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        const ioredisCommands = commands as string[][];
-        const result = (transaction === true ? await redisClient.multi(ioredisCommands).exec() : await redisClient.pipeline(ioredisCommands).exec()) ?? [];
+        const result = (transaction === true ? await redisClient.multi(commands as string[][]).exec() : await redisClient.pipeline(ioredisCommands).exec()) ?? [];
         return result.map(r => {
             let err = r[0];
             if (err != null) {
@@ -99,7 +98,6 @@ export class IORedisClientPool<redisConnectionType extends TIORedisCommonCommand
             return r[1];
         });
     }
-
 
     public async script(token: string, filePath: string, keys: string[], args: any[]) {
         const redisClient = this.activeRedisClients.get(token);
