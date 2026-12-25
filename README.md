@@ -109,6 +109,18 @@ The pool supports `await using` through `Symbol.asyncDispose`, which calls `shut
 
 Both node-redis and ioredis (standalone or cluster) expose the same API:
 
+The runnable [Pub/Sub example](./examples/example-pub-sub.js) uses either
+client with a local Redis server. From the repository root:
+
+```sh
+npm run build
+npm --prefix examples install
+node examples/example-pub-sub.js redis
+node examples/example-pub-sub.js ioredis
+```
+
+Set `REDIS_URL` to connect to a different Redis server.
+
 ```typescript
 const subscriberToken = pool.generateUniqueToken('subscriber');
 const publisherToken = pool.generateUniqueToken('publisher');
