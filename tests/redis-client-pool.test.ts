@@ -9,25 +9,33 @@ describe('RedisClientPool', () => {
     let sandbox: sinon.SinonSandbox;
     let createClientStub: sinon.SinonStub;
 
-    beforeEach(() => {
-        sandbox = sinon.createSandbox();
-        mockRedisClient = sandbox.stub({
+    function createMockRedisClient(): sinon.SinonStubbedInstance<TRedisCommonCommands> {
+        const client: sinon.SinonStubbedInstance<TRedisCommonCommands> = sandbox.stub({
             quit: async () => { },
             connect: async () => { },
             close: async () => { },
             destroy: () => { },
             sendCommand: async () => { },
-            withCommandOptions: () => mockRedisClient,
+            withCommandOptions: () => client,
             multi: () => ({
                 addCommand: () => { },
                 exec: async () => [],
                 execAsPipeline: async () => []
             }),
-            isOpen: true
+            isOpen: true,
+            isReady: true
         } as any);
-        mockRedisClient.connect.resolves();
-        mockRedisClient.withCommandOptions.returns(mockRedisClient as any);
-        createClientStub = sandbox.stub().returns(mockRedisClient as any)
+        client.connect.resolves();
+        client.withCommandOptions.returns(client);
+        return client;
+    }
+
+    beforeEach(() => {
+        sandbox = sinon.createSandbox();
+        mockRedisClient = createMockRedisClient();
+        createClientStub = sandbox.stub().callsFake(() =>
+            createClientStub.callCount === 1 ? mockRedisClient : createMockRedisClient()
+        );
     });
 
     afterEach(() => {
@@ -43,7 +51,9 @@ describe('RedisClientPool', () => {
     test('initialize should connect all pool clients', async () => {
         const pool = new RedisClientPool(createClientStub, 5);
         await pool.initialize();
-        assert.equal(mockRedisClient.connect.callCount, 5);
+        for (const client of createClientStub.returnValues) {
+            sinon.assert.calledOnce(client.connect);
+        }
     });
 
     test('initialize should swallow individual connection errors', async () => {
@@ -51,7 +61,9 @@ describe('RedisClientPool', () => {
         const pool = new RedisClientPool(createClientStub, 2);
 
         await assert.doesNotReject(pool.initialize());
-        assert.equal(mockRedisClient.connect.callCount, 2);
+        for (const client of createClientStub.returnValues) {
+            sinon.assert.calledOnce(client.connect);
+        }
     });
 
     // test('acquire should move client from pool to active', async () => {
@@ -235,7 +247,9 @@ describe('RedisClientPool', () => {
 
         await pool.shutdown();
 
-        assert.equal(mockRedisClient.close.callCount, 2);
+        for (const client of createClientStub.returnValues) {
+            sinon.assert.calledOnce(client.close);
+        }
     });
 
     test('asyncDispose should delegate to shutdown', async () => {
@@ -279,6 +293,213 @@ describe('RedisClientPool', () => {
         assert.match(pool.generateUniqueToken('test'), /^test-/);
     });
 
+    test('acquire should keep distinct clients per token and reuse only released clients', async () => {
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('first');
+        await pool.acquire('second');
+        const secondClient = createClientStub.returnValues[1];
+        mockRedisClient.sendCommand.resolves('first-client');
+        secondClient.sendCommand.resolves('second-client');
+
+        assert.equal(await pool.run('first', ['PING']), 'first-client');
+        assert.equal(await pool.run('second', ['PING']), 'second-client');
+        await pool.acquire('first');
+        sinon.assert.calledTwice(createClientStub);
+
+        await pool.release('first');
+        await assert.rejects(pool.run('first', ['PING']), /Please acquire a client/);
+        await pool.release('first');
+        await pool.acquire('third');
+        assert.equal(await pool.run('third', ['PING']), 'first-client');
+        await pool.acquire('fourth');
+        sinon.assert.calledThrice(createClientStub);
+        sinon.assert.notCalled(secondClient.close);
+    });
+
+    test('release should close only the overflow client when the idle pool is full', async () => {
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('first');
+        await pool.acquire('second');
+        const secondClient = createClientStub.returnValues[1];
+
+        await pool.release('first');
+        await pool.release('second');
+
+        sinon.assert.notCalled(mockRedisClient.close);
+        sinon.assert.calledOnce(secondClient.close);
+        await pool.acquire('third');
+        await pool.run('third', ['PING']);
+        sinon.assert.calledOnce(mockRedisClient.sendCommand);
+        sinon.assert.notCalled(secondClient.sendCommand);
+    });
+
+    test('concurrent acquire calls for one token should await a single connection', async () => {
+        (mockRedisClient as any).isOpen = false;
+        let finishConnect!: () => void;
+        mockRedisClient.connect.returns(new Promise<void>(resolve => { finishConnect = resolve; }));
+        const pool = new RedisClientPool(createClientStub, 0);
+        let completed = 0;
+        const acquisitions = [
+            pool.acquire('shared').then(() => { completed += 1; }),
+            pool.acquire('shared').then(() => { completed += 1; })
+        ];
+
+        await Promise.resolve();
+        assert.equal(completed, 0);
+        finishConnect();
+        await Promise.all(acquisitions);
+
+        sinon.assert.calledOnce(createClientStub);
+        sinon.assert.calledOnce(mockRedisClient.connect);
+        await pool.run('shared', ['PING']);
+        sinon.assert.calledOnce(mockRedisClient.sendCommand);
+        await pool.shutdown();
+        sinon.assert.calledOnce(mockRedisClient.close);
+    });
+
+    test('failed concurrent acquisition should reject every waiter and allow retry', async () => {
+        (mockRedisClient as any).isOpen = false;
+        const error = new Error('connection failed');
+        mockRedisClient.connect.rejects(error);
+        const pool = new RedisClientPool(createClientStub, 0);
+        await Promise.all([
+            assert.rejects(pool.acquire('shared'), error),
+            assert.rejects(pool.acquire('shared'), error)
+        ]);
+
+        sinon.assert.calledOnce(createClientStub);
+        sinon.assert.calledOnce(mockRedisClient.close);
+        await assert.rejects(pool.run('shared', ['PING']), /Please acquire a client/);
+        await pool.acquire('shared');
+        sinon.assert.calledTwice(createClientStub);
+        await pool.run('shared', ['PING']);
+        sinon.assert.calledOnce(createClientStub.returnValues[1].sendCommand);
+    });
+
+    test('acquire should report both connection and cleanup failures and allow retry', async () => {
+        (mockRedisClient as any).isOpen = false;
+        const connectionError = new Error('connection failed');
+        const closeError = new Error('close failed');
+        mockRedisClient.connect.rejects(connectionError);
+        mockRedisClient.close.rejects(closeError);
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await assert.rejects(pool.acquire('token'), (error: unknown) => {
+            assert.ok(error instanceof AggregateError);
+            assert.deepEqual(error.errors, [connectionError, closeError]);
+            return true;
+        });
+        await assert.rejects(pool.run('token', ['PING']), /Please acquire a client/);
+        await pool.acquire('token');
+        sinon.assert.calledTwice(createClientStub);
+    });
+
+    test('shutdown should wait for an in-flight acquisition and close its client', async () => {
+        (mockRedisClient as any).isOpen = false;
+        let finishConnect!: () => void;
+        mockRedisClient.connect.returns(new Promise<void>(resolve => { finishConnect = resolve; }));
+        const pool = new RedisClientPool(createClientStub, 0);
+        const acquisition = pool.acquire('token');
+        const shutdown = pool.shutdown();
+
+        await Promise.resolve();
+        sinon.assert.notCalled(mockRedisClient.close);
+        finishConnect();
+        await Promise.all([acquisition, shutdown]);
+
+        sinon.assert.calledOnce(mockRedisClient.close);
+        await assert.rejects(pool.run('token', ['PING']), /Please acquire a client/);
+    });
+
+    test('release should propagate close and quit failures without reusing the failed client', async () => {
+        for (const method of ['close', 'quit'] as const) {
+            const client = createMockRedisClient();
+            const error = new Error(`${method} failed`);
+            client[method].rejects(error);
+            const availableClient = method === 'quit'
+                ? { quit: client.quit, connect: client.connect, isOpen: true, isReady: true }
+                : client;
+            const factory = sandbox.stub().callsFake(() =>
+                factory.callCount === 1 ? availableClient : createMockRedisClient()
+            );
+            const pool = new RedisClientPool(factory, 0);
+            await pool.acquire('token');
+
+            await assert.rejects(pool.release('token'), error);
+            await assert.rejects(pool.run('token', ['PING']), /Please acquire a client/);
+            await pool.acquire('token');
+            sinon.assert.calledTwice(factory);
+        }
+    });
+
+    test('shutdown should attempt every close and clear ownership even when one close fails', async () => {
+        const pool = new RedisClientPool(createClientStub, 2);
+        await pool.acquire('active');
+        mockRedisClient.close.rejects(new Error('close failed'));
+
+        await assert.doesNotReject(pool.shutdown());
+        for (const client of createClientStub.returnValues) {
+            sinon.assert.calledOnce(client.close);
+        }
+        await assert.rejects(pool.run('active', ['PING']), /Please acquire a client/);
+        await pool.shutdown();
+        for (const client of createClientStub.returnValues) {
+            sinon.assert.calledOnce(client.close);
+        }
+    });
+
+    test('run should preserve binary arguments and propagate command failures', async () => {
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token');
+        const binary = Buffer.from([0, 255, 128]);
+        const command = ['SET', 'key', binary];
+        mockRedisClient.sendCommand.resolves('OK');
+
+        assert.equal(await pool.run('token', command), 'OK');
+        sinon.assert.calledOnceWithExactly(mockRedisClient.sendCommand, command);
+        assert.strictEqual(mockRedisClient.sendCommand.firstCall.args[0][2], binary);
+        const error = new Error('command failed');
+        mockRedisClient.sendCommand.rejects(error);
+        await assert.rejects(pool.run('token', ['GET', 'key']), error);
+    });
+
+    test('pipeline should preserve binary commands, result order, and execution failures in both modes', async () => {
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token');
+        const binary = Buffer.from([0, 255, 128]);
+        const commands = [['SET', 'key', binary], ['GET', 'key']];
+        for (const transaction of [true, false]) {
+            const batch = {
+                addCommand: sandbox.stub(),
+                exec: sandbox.stub().resolves(['OK', binary]),
+                execAsPipeline: sandbox.stub().resolves(['OK', binary])
+            };
+            mockRedisClient.multi.returns(batch as any);
+            assert.deepEqual(await pool.pipeline('token', commands, transaction), ['OK', binary]);
+            assert.deepEqual(batch.addCommand.args, commands.map(command => [command]));
+            assert.strictEqual(batch.addCommand.firstCall.args[0][2], binary);
+            const error = new Error('execution failed');
+            batch.exec.rejects(error);
+            batch.execAsPipeline.rejects(error);
+            await assert.rejects(pool.pipeline('token', commands, transaction), error);
+        }
+    });
+
+    test('pipeline should execute empty batches in both modes including buffer options', async () => {
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token');
+        for (const transaction of [true, false]) {
+            const batch = {
+                addCommand: sandbox.stub(),
+                exec: sandbox.stub().resolves([]),
+                execAsPipeline: sandbox.stub().resolves([])
+            };
+            mockRedisClient.multi.returns(batch as any);
+            assert.deepEqual(await pool.pipeline('token', [], transaction, { returnBuffers: true }), []);
+            sinon.assert.notCalled(batch.addCommand);
+            sinon.assert.calledOnce(transaction ? batch.exec : batch.execAsPipeline);
+        }
+    });
 
     // test('shutdown should close all clients and clear pools', async () => {
     //     await redisClientPool.acquire('token1');

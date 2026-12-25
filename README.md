@@ -115,6 +115,14 @@ npm run test-run
 Run `npm test` to build the package, run unit tests, and run the Docker-backed
 integration tests. Docker must be running for the integration tests.
 
+Unit tests cover client ownership and reuse, concurrent acquisition, connection
+and cleanup failures, binary commands, pipeline results, script caching across
+clients, and cluster factory options.
+
+For node-redis, concurrent acquisitions of the same token share one connection
+attempt. Failed connection attempts close the client and allow a later retry;
+shutdown waits for in-flight acquisitions before closing clients.
+
 ## Built with
 
 1. Authors :heart: for Open Source.

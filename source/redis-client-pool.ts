@@ -12,6 +12,7 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     private totalConnectionCounter = 0;
     private poolRedisClients: redisConnectionType[];
     private activeRedisClients: Map<string, redisConnectionType>;
+    private pendingAcquisitions = new Map<string, Promise<void>>();
 
     constructor(private readonly redisConnectionCreator: () => redisConnectionType, private idlePoolSize = 6,
         private readonly nodeFSModule: typeof fs = fs,
@@ -27,14 +28,41 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     }
 
     public async acquire(token: string): Promise<void> {
-        if (!this.activeRedisClients.has(token)) {
-            const availableClient = this.poolRedisClients.pop() || (() => { this.totalConnectionCounter += 1; return this.redisConnectionCreator(); })();
-            if (((availableClient.isOpen as unknown as boolean) && (availableClient.isReady as unknown as boolean)) === false) {
-                //For some reason the new Redis client closes connection if the connection is left idle for a while. So we need to check if the connection is open before using it.
+        if (this.activeRedisClients.has(token)) {
+            return;
+        }
+        let acquisition = this.pendingAcquisitions.get(token);
+        if (acquisition === undefined) {
+            acquisition = this.acquireClient(token);
+            this.pendingAcquisitions.set(token, acquisition);
+        }
+        try {
+            await acquisition;
+        }
+        finally {
+            if (this.pendingAcquisitions.get(token) === acquisition) {
+                this.pendingAcquisitions.delete(token);
+            }
+        }
+    }
+
+    private async acquireClient(token: string): Promise<void> {
+        const availableClient = this.poolRedisClients.pop() || (() => { this.totalConnectionCounter += 1; return this.redisConnectionCreator(); })();
+        if (((availableClient.isOpen as unknown as boolean) && (availableClient.isReady as unknown as boolean)) === false) {
+            try {
                 await availableClient.connect();
             }
-            this.activeRedisClients.set(token, availableClient);
+            catch (connectionError) {
+                try {
+                    await this.closeClient(availableClient);
+                }
+                catch (closeError) {
+                    throw new AggregateError([connectionError, closeError], "Failed to connect and close Redis client");
+                }
+                throw connectionError;
+            }
         }
+        this.activeRedisClients.set(token, availableClient);
     }
 
     public async release(token: string): Promise<void> {
@@ -67,6 +95,7 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     }
 
     public async shutdown(): Promise<void> {
+        await Promise.allSettled(this.pendingAcquisitions.values());
         const waitHandles = [...this.poolRedisClients, ...Array.from(this.activeRedisClients.values())]
             .map(async _ => this.closeClient(_));
         await Promise.allSettled(waitHandles);

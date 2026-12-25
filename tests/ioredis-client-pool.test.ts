@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import * as assert from 'node:assert';
 import sinon from 'sinon';
-import { IORedisClientPool } from '../source/index';
+import { IORedisClientPool, TIORedisCommonCommands } from '../source/index';
 import crypto from 'node:crypto';
 import fs from 'fs';
 
@@ -10,6 +10,24 @@ describe('IORedisClientPool', () => {
     let redisFactory: sinon.SinonStub;
     const multiResult = "MMockResult";
     const pipelineResult = "PMockResult";
+
+    function createClientClass(construct: sinon.SinonSpy) {
+        return class {
+            [command: string]: TIORedisCommonCommands[string];
+            quit = sinon.stub().resolves();
+            disconnect = sinon.stub();
+            multi = sinon.stub();
+            pipeline = sinon.stub();
+            exec = sinon.stub().resolves([]);
+            defineCommand = sinon.stub();
+            call = sinon.stub().resolves();
+            callBuffer = sinon.stub().resolves();
+
+            constructor(...args: unknown[]) {
+                construct(...args);
+            }
+        };
+    }
 
     afterEach(() => {
         sinon.resetBehavior();
@@ -81,6 +99,26 @@ describe('IORedisClientPool', () => {
     })
 
     describe('calling acquire', () => {
+        it('should isolate active tokens and reuse a released client without duplicating it', async () => {
+            const target = new IORedisClientPool(redisFactory, 1);
+            await Promise.all([target.acquire('first'), target.acquire('first'), target.acquire('second')]);
+            sinon.assert.calledTwice(redisFactory);
+            const [first, second] = redisFactory.returnValues;
+            first.call.resolves('first-client');
+            second.call.resolves('second-client');
+            assert.strictEqual(await target.run('first', ['PING']), 'first-client');
+            assert.strictEqual(await target.run('second', ['PING']), 'second-client');
+
+            await target.release('first');
+            await assert.rejects(target.run('first', ['PING']), /Please acquire a client/);
+            await target.release('first');
+            await target.acquire('third');
+            assert.strictEqual(await target.run('third', ['PING']), 'first-client');
+            await target.acquire('fourth');
+            sinon.assert.calledThrice(redisFactory);
+            sinon.assert.notCalled(second.quit);
+        })
+
         it('should create single redis connection when pool is empty for a unique token', async () => {
             const poolSize = 0, token = Math.random().toString();
             const target = new IORedisClientPool(redisFactory, poolSize);
@@ -108,6 +146,36 @@ describe('IORedisClientPool', () => {
     })
 
     describe('calling release', () => {
+        it('should close only the overflow client and keep the released idle client reusable', async () => {
+            const target = new IORedisClientPool(redisFactory, 1);
+            await target.acquire('first');
+            await target.acquire('second');
+            const [first, second] = redisFactory.returnValues;
+
+            await target.release('first');
+            await target.release('second');
+            sinon.assert.notCalled(first.quit);
+            sinon.assert.calledOnce(second.quit);
+            sinon.assert.calledOnce(second.disconnect);
+            await target.acquire('third');
+            await target.run('third', ['PING']);
+            sinon.assert.calledOnce(first.call);
+            sinon.assert.notCalled(second.call);
+        })
+
+        it('should propagate quit failures and not reuse the released client', async () => {
+            const target = new IORedisClientPool(redisFactory, 0);
+            await target.acquire('token');
+            const client = redisFactory.returnValues[0];
+            const error = new Error('quit failed');
+            client.quit.rejects(error);
+
+            await assert.rejects(target.release('token'), error);
+            await assert.rejects(target.run('token', ['PING']), /Please acquire a client/);
+            await target.acquire('token');
+            sinon.assert.calledTwice(redisFactory);
+        })
+
         it('should dispose connection which are created more than the pool size', async () => {
             const poolSize = 0, token = Math.random().toString();
             const target = new IORedisClientPool(redisFactory, poolSize);
@@ -147,6 +215,26 @@ describe('IORedisClientPool', () => {
     })
 
     describe('calling run', () => {
+        it('should return command results, preserve binary arguments and propagate failures in both modes', async () => {
+            const target = new IORedisClientPool(redisFactory, 1);
+            await target.acquire('token');
+            const client = redisFactory.returnValues[0];
+            const binary = Buffer.from([0, 255, 128]);
+            const command: Array<string | Buffer> = ['SET', 'key', binary];
+            for (const returnBuffers of [false, true]) {
+                const call = returnBuffers ? client.callBuffer : client.call;
+                const result = returnBuffers ? binary : 'OK';
+                call.resolves(result);
+                assert.strictEqual(await target.run('token', command, { returnBuffers }), result);
+                sinon.assert.calledOnceWithExactly(call, 'SET', 'key', binary);
+                assert.strictEqual(call.firstCall.args[2], binary);
+                const error = new Error('command failed');
+                call.rejects(error);
+                await assert.rejects(target.run('token', command, { returnBuffers }), error);
+            }
+            assert.deepStrictEqual(command, ['SET', 'key', binary]);
+        })
+
         it('should invoke redis call method when valid token and commands passed', async () => {
             const poolSize = 5, token = Math.random().toString(), commandArgs = ["set", "key", "value"];
             const target = new IORedisClientPool(redisFactory, poolSize);
@@ -214,6 +302,72 @@ describe('IORedisClientPool', () => {
 
 
     describe('calling pipeline', () => {
+        it('should preserve result order and binary arguments in all pipeline modes', async () => {
+            const target = new IORedisClientPool(redisFactory, 1);
+            await target.acquire('token');
+            const client = redisFactory.returnValues[0];
+            const binary = Buffer.from([0, 255, 128]);
+            const commands: Array<Array<string | Buffer>> = [['SET', 'key', binary], ['GET', 'key']];
+            for (const transaction of [true, false]) {
+                for (const returnBuffers of [false, true]) {
+                    const batch = { callBuffer: sinon.stub(), exec: sinon.stub().resolves([[null, 'OK'], [null, binary]]) };
+                    const factory = transaction ? client.multi : client.pipeline;
+                    factory.resetHistory();
+                    factory.returns(batch);
+                    assert.deepStrictEqual(
+                        await target.pipeline('token', commands, transaction, { returnBuffers }),
+                        ['OK', binary]
+                    );
+                    sinon.assert.calledOnceWithExactly(factory, returnBuffers ? [] : commands);
+                    if (returnBuffers) {
+                        assert.deepStrictEqual(batch.callBuffer.args, [['SET', 'key', binary], ['GET', 'key']]);
+                        assert.strictEqual(batch.callBuffer.firstCall.args[2], binary);
+                    }
+                    else {
+                        sinon.assert.notCalled(batch.callBuffer);
+                    }
+                }
+            }
+        })
+
+        it('should handle empty batches and null execution results in all pipeline modes', async () => {
+            const target = new IORedisClientPool(redisFactory, 1);
+            await target.acquire('token');
+            const client = redisFactory.returnValues[0];
+            for (const transaction of [true, false]) {
+                for (const returnBuffers of [false, true]) {
+                    const batch = { callBuffer: sinon.stub(), exec: sinon.stub().resolves([]) };
+                    (transaction ? client.multi : client.pipeline).returns(batch);
+                    assert.deepStrictEqual(await target.pipeline('token', [], transaction, { returnBuffers }), []);
+                    sinon.assert.notCalled(batch.callBuffer);
+                    batch.exec.resolves(null);
+                    assert.deepStrictEqual(
+                        await target.pipeline('token', [['GET', 'key']], transaction, { returnBuffers }),
+                        []
+                    );
+                }
+            }
+        })
+
+        it('should propagate execution rejections and errors after successful results in all modes', async () => {
+            const target = new IORedisClientPool(redisFactory, 1);
+            await target.acquire('token');
+            const client = redisFactory.returnValues[0];
+            const error = new Error('batch failed');
+            for (const transaction of [true, false]) {
+                for (const returnBuffers of [false, true]) {
+                    const batch = { callBuffer: sinon.stub(), exec: sinon.stub().rejects(error) };
+                    (transaction ? client.multi : client.pipeline).returns(batch);
+                    await assert.rejects(target.pipeline('token', [['GET', 'key']], transaction, { returnBuffers }), error);
+                    batch.exec.resolves([[null, 'OK'], [error, null]]);
+                    await assert.rejects(
+                        target.pipeline('token', [['SET', 'key', 'value'], ['GET', 'key']], transaction, { returnBuffers }),
+                        error
+                    );
+                }
+            }
+        })
+
         it('should invoke redis multi method when transaction is set to true', async () => {
             const poolSize = 1, token = Math.random().toString(), commandArgs = [["hset", "key", "value"]];
             const target = new IORedisClientPool(redisFactory, poolSize);
@@ -278,6 +432,71 @@ describe('IORedisClientPool', () => {
     })
 
     describe('calling lifecycle and factory helpers', () => {
+        it('should attempt every quit and clear ownership when one quit fails', async () => {
+            const target = new IORedisClientPool(redisFactory, 2);
+            await target.acquire('active');
+            redisFactory.returnValues[0].quit.rejects(new Error('quit failed'));
+
+            await assert.doesNotReject(target.shutdown());
+            for (const client of redisFactory.returnValues) {
+                sinon.assert.calledOnce(client.quit);
+            }
+            sinon.assert.calledOnce(redisFactory.returnValues[1].disconnect);
+            await assert.rejects(target.run('active', ['PING']), /Please acquire a client/);
+            assert.strictEqual(target.info()['Current Active'], 0);
+            assert.strictEqual(target.info()['Pooled Connection'], 0);
+            await target.shutdown();
+            for (const client of redisFactory.returnValues) {
+                sinon.assert.calledOnce(client.quit);
+            }
+        })
+
+        it('should invoke the supplied constructors without a custom instance injector', () => {
+            const standaloneConstructor = sinon.spy();
+            const clusterConstructor = sinon.spy();
+            const RedisClass = createClientClass(standaloneConstructor);
+            const ClusterClass = createClientClass(clusterConstructor);
+            const parseURL = sinon.stub().returns({ password: 'test-password' });
+
+            const standalone = IORedisClientPool.IORedisClientClusterFactory(['redis://one'], RedisClass, ClusterClass, parseURL);
+            assert.ok(standalone instanceof RedisClass);
+            sinon.assert.calledOnceWithExactly(standaloneConstructor, 'redis://one');
+            sinon.assert.notCalled(parseURL);
+            const clustered = IORedisClientPool.IORedisClientClusterFactory(
+                ['redis://one', 'redis://two'], RedisClass, ClusterClass, parseURL
+            );
+            assert.ok(clustered instanceof ClusterClass);
+            sinon.assert.calledOnce(clusterConstructor);
+            sinon.assert.calledOnceWithExactly(parseURL, 'redis://one');
+            assert.deepStrictEqual(clusterConstructor.firstCall.args[0], ['redis://one', 'redis://two']);
+            const options = clusterConstructor.firstCall.args[1];
+            assert.deepStrictEqual(options.redisOptions, {
+                tls: undefined,
+                password: 'test-password',
+                maxRedirections: 32
+            });
+            const callback = sinon.stub();
+            options.dnsLookup('redis-host', callback);
+            sinon.assert.calledOnceWithExactly(callback, null, 'redis-host');
+        })
+
+        it('should select a cluster for duplicate endpoints and deduplicate them', () => {
+            const standaloneConstructor = sinon.spy();
+            const clusterConstructor = sinon.spy();
+            const RedisClass = createClientClass(standaloneConstructor);
+            const ClusterClass = createClientClass(clusterConstructor);
+            const parseURL = sinon.stub().returns({ password: undefined });
+            IORedisClientPool.IORedisClientClusterFactory(
+                ['rediss://one', 'rediss://one'], RedisClass, ClusterClass, parseURL
+            );
+
+            sinon.assert.notCalled(standaloneConstructor);
+            sinon.assert.calledOnce(clusterConstructor);
+            assert.deepStrictEqual(clusterConstructor.firstCall.args[0], ['rediss://one']);
+            assert.deepStrictEqual(clusterConstructor.firstCall.args[1].redisOptions.tls, {});
+            assert.strictEqual(clusterConstructor.firstCall.args[1].redisOptions.password, undefined);
+        })
+
         it('should initialize without opening lazy ioredis connections', async () => {
             const target = new IORedisClientPool(redisFactory, 0);
             await target.initialize();
@@ -464,6 +683,72 @@ describe('IORedisClientPool', () => {
     // })
 
     describe('calling script', () => {
+        it('should define a cached script separately on each client and reuse both definitions', async () => {
+            const contents = 'return ARGV[1]';
+            const command = crypto.createHash('md5').update(contents).digest('hex');
+            const readFile = sinon.stub(fs.promises, 'readFile').resolves(contents);
+            const target = new IORedisClientPool(redisFactory, 0);
+            await target.acquire('first');
+            await target.acquire('second');
+            const [first, second] = redisFactory.returnValues;
+            for (const client of [first, second]) {
+                client.defineCommand.callsFake((name: string) => {
+                    client[name] = sinon.stub().resolves(client.objectId);
+                });
+            }
+
+            for (const token of ['first', 'second', 'first', 'second']) {
+                const client = token === 'first' ? first : second;
+                assert.strictEqual(await target.script(token, 'shared.lua', [], ['value']), client.objectId);
+            }
+
+            sinon.assert.calledTwice(readFile);
+            for (const client of [first, second]) {
+                sinon.assert.calledOnceWithExactly(client.defineCommand, command, { lua: contents });
+                sinon.assert.calledTwice(client[command]);
+                sinon.assert.alwaysCalledWithExactly(client[command], 0, [], ['value']);
+            }
+        })
+
+        it('should propagate file read failures without caching a failed registration', async () => {
+            const error = new Error('file unavailable');
+            const readFile = sinon.stub(fs.promises, 'readFile').rejects(error);
+            const target = new IORedisClientPool(redisFactory, 1);
+            await target.acquire('token');
+            const client = redisFactory.returnValues[0];
+            await assert.rejects(target.script('token', 'missing.lua', [], []), error);
+            sinon.assert.notCalled(client.defineCommand);
+
+            const contents = 'return 1';
+            const command = crypto.createHash('md5').update(contents).digest('hex');
+            readFile.resolves(contents);
+            client.defineCommand.callsFake((name: string) => {
+                client[name] = sinon.stub().resolves(1);
+            });
+            assert.strictEqual(await target.script('token', 'missing.lua', [], []), 1);
+            sinon.assert.calledTwice(readFile);
+            sinon.assert.calledOnceWithExactly(client.defineCommand, command, { lua: contents });
+        })
+
+        it('should propagate script execution failures while retaining a successful registration', async () => {
+            const contents = 'return ARGV[1]';
+            const command = crypto.createHash('md5').update(contents).digest('hex');
+            const readFile = sinon.stub(fs.promises, 'readFile').resolves(contents);
+            const error = new Error('script failed');
+            const target = new IORedisClientPool(redisFactory, 1);
+            await target.acquire('token');
+            const client = redisFactory.returnValues[0];
+            const execute = sinon.stub().rejects(error);
+            client.defineCommand.callsFake((name: string) => { client[name] = execute; });
+
+            await assert.rejects(target.script('token', 'script.lua', ['key'], ['value']), error);
+            execute.resolves('value');
+            assert.strictEqual(await target.script('token', 'script.lua', ['key'], ['value']), 'value');
+            sinon.assert.calledOnce(readFile);
+            sinon.assert.calledOnce(client.defineCommand);
+            sinon.assert.alwaysCalledWithExactly(client[command], 1, ['key'], ['value']);
+        })
+
         it('should create script on redis client and invoke it when its not registered, with passed parameters', async () => {
             const command = 'some_command_name', scriptText = 'mock lua script', scriptFileAbsolutePath = 'filename.lua', poolSize = 1, token = Math.random().toString(), scriptKeys = ["a", "b", "c"], scriptValues = [1, 2, 3, 5];
             const readFileStub = sinon.stub(fs.promises, 'readFile').resolves(scriptText);
