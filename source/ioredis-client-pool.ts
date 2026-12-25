@@ -89,20 +89,19 @@ export class IORedisClientPool<redisConnectionType extends TIORedisCommonCommand
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        let result: TIORedisExecResult;
-        if (options?.returnBuffers === true) {
-            const batch = transaction === true ? redisClient.multi([]) : redisClient.pipeline([]);
-            for (const [commandName, ...args] of commands) {
-                if (typeof commandName !== 'string') {
-                    throw new Error("Redis command name must be a string");
-                }
+        const batch = transaction === true ? redisClient.multi([]) : redisClient.pipeline([]);
+        for (const [commandName, ...args] of commands) {
+            if (typeof commandName !== 'string') {
+                throw new Error("Redis command name must be a string");
+            }
+            if (options?.returnBuffers === true) {
                 batch.callBuffer(commandName, ...args);
             }
-            result = await batch.exec();
+            else {
+                batch.call(commandName, ...args);
+            }
         }
-        else {
-            result = transaction === true ? await redisClient.multi(commands).exec() : await redisClient.pipeline(commands).exec();
-        }
+        let result: TIORedisExecResult = await batch.exec();
         result ??= [];
         return result.map(r => {
             let err = r[0];

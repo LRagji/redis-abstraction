@@ -25,7 +25,7 @@ The package has no runtime dependency on either client library. Supply a compati
 ## Examples/Code snippets
 
 1. Please find example code in [examples](https://github.com/LRagji/redis-abstraction/blob/main/examples) folder
-2. Please find example code usage in  [unit tests](https://github.com/LRagji/redis-abstraction/blob/main/tests/specs-ioredis-client-pool.ts)
+2. Please find example code usage in  [unit tests](https://github.com/LRagji/redis-abstraction/blob/main/tests/ioredis-client-pool.test.ts)
 
 
 ### Non Cluster Initialization
@@ -114,6 +114,25 @@ npm run test-run
 
 Run `npm test` to build the package, run unit tests, and run the Docker-backed
 integration tests. Docker must be running for the integration tests.
+
+To run only integration tests against a fresh build:
+
+```sh
+npm run build
+npm --prefix integration-test test
+```
+
+Integration tests exercise every public pool method against standalone Redis
+and an authenticated single-node Redis cluster. They verify connection reuse,
+overflow cleanup, blocking-command isolation, concurrent acquisition, binary
+replies, transactions, pipelines, errors, disposal, pool statistics, and Lua
+script caching across clients and after `SCRIPT FLUSH`. Redis containers use
+the `redis:7.4-alpine` image with ephemeral in-memory data storage.
+Multi-node failover and TLS deployments are not covered by this suite.
+
+The integration suite uses node-redis 6.4 or later: node-redis 5.x does not apply
+buffer mappings to `EXEC` replies. With ioredis, `returnBuffers: true` also returns
+simple-string replies such as `OK` as buffers.
 
 Unit tests cover client ownership and reuse, concurrent acquisition, connection
 and cleanup failures, binary commands, pipeline results, script caching across

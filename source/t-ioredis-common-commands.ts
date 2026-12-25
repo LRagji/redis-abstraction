@@ -11,6 +11,7 @@ interface IIORedisRequiredCommands {
 }
 
 interface IIORedisBatchCommands {
+    call(commandName: string, ...args: any[]): this;
     callBuffer(commandName: string, ...args: any[]): this;
     exec(): Promise<TIORedisExecResult>;
 }
