@@ -40,10 +40,13 @@ function parseRedisConnectionString(connectionString) {
         password: ""
     };
 }
+
 //Define the redis connection string
 const singleNodeRedisConnectionString = 'rediss://redis.my-service.com';
+
 //Create a injector function for creating redis connection instance.
 const connectionInjector = () => IORedisClientPool.IORedisClientClusterFactory([singleNodeRedisConnectionString], Redis, Cluster, parseRedisConnectionString);
+
 //Initialize the pool
 const pool = new IORedisClientPool(connectionInjector);
 
@@ -60,6 +63,7 @@ main(pool)
 //Define the redis connection string
 const clusteredRedisConnectionStringPrimary = 'rediss://redis.my-service.com';
 const clusteredRedisConnectionStringSecondary = 'rediss://redis.my-service.com' || clusteredRedisConnectionStringPrimary; //Secondary is optional if not present pass in primary connection.
+
 //Create a injector function for creating redis connection instance.
 //Passing more than one connection string indicates its a cluster setup.
 const connectionInjector = () => IORedisClientPool.IORedisClientClusterFactory([clusteredRedisConnectionStringPrimary,clusteredRedisConnectionStringSecondary], Redis, Cluster, parseRedisConnectionString);
@@ -98,6 +102,18 @@ const value = await pool.run(token, ['get', 'key'], { returnBuffers: true });
 ```
 
 The pool supports `await using` through `Symbol.asyncDispose`, which calls `shutdown()`.
+
+## Testing
+
+Unit tests use Node's built-in test runner with `ts-node` for TypeScript and
+`nyc` for HTML and text coverage reports:
+
+```sh
+npm run test-run
+```
+
+Run `npm test` to build the package, run unit tests, and run the Docker-backed
+integration tests. Docker must be running for the integration tests.
 
 ## Built with
 

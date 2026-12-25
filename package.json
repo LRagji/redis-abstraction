@@ -12,7 +12,7 @@
     "clean-build:macos": "rm -rf ./dist/",
     "clean-build:linux": "rm -rf ./dist/",
     "clean-build:windows": "rmdir /s /q .\\dist\\",
-    "test-run": "nyc --reporter=html --reporter=text mocha -r ts-node/register ./tests/**/*.ts",
+    "test-run": "nyc --reporter=html --reporter=text node --test --test-reporter=spec -r ts-node/register \"./tests/**/*.ts\"",
     "test": "npm run build && npm run test-run && cd ./integration-test && npm install && npm run test && cd ..",
     "build": "(npm run clean-build || node -v) && tsc && npm run copy-files && npm run docs",
     "redisstop": "docker stop TestCentralStore && ping 127.0.0.1 -c 3",
@@ -39,10 +39,8 @@
     "Laukik"
   ],
   "devDependencies": {
-    "@types/mocha": "^10.0.10",
     "@types/sinon": "^21.0.0",
     "cross-env": "^10.1.0",
-    "mocha": "^12.0.3",
     "nyc": "^18.0.0",
     "run-script-os": "^1.1.6",
     "sinon": "^21.0.1",

@@ -1,3 +1,4 @@
+import { describe, it, beforeEach, afterEach } from 'node:test';
 import * as assert from 'node:assert';
 import sinon from 'sinon';
 import { IORedisClientPool } from '../source/index';

@@ -1,4 +1,4 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { describe, test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as sinon from 'sinon';
 import { RedisClientPool, TRedisCommonCommands } from '../source/index';
