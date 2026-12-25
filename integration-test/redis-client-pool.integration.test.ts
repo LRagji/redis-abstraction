@@ -71,10 +71,10 @@ function createFixture(backend: Backend, idlePoolSize = 2) {
     return { pool, clients, errors };
 }
 
-async function closeFixture(fixture: ReturnType<typeof createFixture>) {
+async function closeFixture(fixture: ReturnType<typeof createFixture>, expectedErrors: Error[] = []) {
     await fixture.pool.shutdown();
     await waitFor(() => fixture.clients.every(isClosed), 'Pool left live connections after shutdown');
-    assert.deepEqual(fixture.errors, [], 'Unexpected Redis connection errors');
+    assert.deepEqual(fixture.errors, expectedErrors, 'Unexpected Redis connection errors');
 }
 
 before(async () => {
@@ -139,6 +139,232 @@ for (const backend of ['RedisClientPool', 'IORedisClientPool', 'IORedisClientPoo
             if (fixture !== undefined) {
                 await closeFixture(fixture);
             }
+        });
+
+        test('Pub/Sub acknowledges multiple channels and isolates token-owned listeners', async () => {
+            const channel = pool.generateUniqueToken('pubsub');
+            const other = `${channel}:other`;
+            const first: string[][] = [];
+            const second: string[][] = [];
+            const onError = (error: Error) => { fixture.errors.push(error); };
+            await Promise.all([
+                pool.subscribe('first', [channel, other, channel], {
+                    onMessage: (message, receivedChannel) => { first.push([message, receivedChannel]); }, onError
+                }),
+                pool.subscribe('second', [channel], {
+                    onMessage: (message, receivedChannel) => { second.push([message, receivedChannel]); }, onError
+                })
+            ]);
+            await pool.acquire('publisher');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'hello-\u03bb']), 2);
+            assert.equal(await pool.run('publisher', ['PUBLISH', other, 'other message']), 1);
+            await waitFor(() => first.length === 2 && second.length === 1, 'Subscribers did not receive both channels');
+            assert.deepEqual(first, [['hello-\u03bb', channel], ['other message', other]]);
+            assert.deepEqual(second, [['hello-\u03bb', channel]]);
+        });
+
+        test('unsubscribe removes server subscriptions and stops delivery', async () => {
+            const channel = pool.generateUniqueToken('unsubscribe');
+            const messages: string[] = [];
+            await pool.subscribe('subscriber', [channel], {
+                onMessage: message => { messages.push(message); },
+                onError: error => { fixture.errors.push(error); }
+            });
+            await pool.acquire('publisher');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'before']), 1);
+            await waitFor(() => messages.length === 1, 'Subscribed message was not delivered');
+            await pool.unsubscribe('subscriber');
+            await pool.unsubscribe('subscriber');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'after']), 0);
+            assert.deepEqual(await pool.run('publisher', ['PUBSUB', 'NUMSUB', channel]), [channel, 0]);
+            assert.deepEqual(messages, ['before']);
+            await assert.rejects(pool.run('subscriber', ['PING']), /Please acquire a client/);
+        });
+
+        test('repeated Pub/Sub sessions reuse the connection without accumulating listeners', async t => {
+            const single = createFixture(backend, 1);
+            t.after(() => closeFixture(single));
+            await single.pool.initialize();
+            await single.pool.acquire('warm');
+            const clientId = await single.pool.run('warm', ['CLIENT', 'ID']);
+            await single.pool.release('warm');
+            await pool.acquire('publisher');
+            const channel = pool.generateUniqueToken('reuse-subscription');
+            const messages: string[] = [];
+            const handlers: LUT.ISubscriptionHandlers = {
+                onMessage: message => { messages.push(message); },
+                onError: error => { single.errors.push(error); }
+            };
+            for (let cycle = 0; cycle < 3; cycle++) {
+                await Promise.all([
+                    single.pool.subscribe('subscriber', [channel], handlers),
+                    single.pool.subscribe('subscriber', [channel, channel], { ...handlers })
+                ]);
+                assert.equal(await pool.run('publisher', ['PUBLISH', channel, String(cycle)]), 1);
+                await waitFor(() => messages.length === cycle + 1, 'Reused subscriber did not receive the message exactly once');
+                await single.pool.unsubscribe('subscriber');
+                await single.pool.acquire('warm');
+                assert.equal(await single.pool.run('warm', ['CLIENT', 'ID']), clientId);
+                assert.equal(await single.pool.run('warm', ['PING']), 'PONG');
+                await single.pool.release('warm');
+            }
+            assert.deepEqual(messages, ['0', '1', '2']);
+            assert.equal(single.clients.length, 1, 'Subscription reuse created another pooled client');
+        });
+
+        test('release unsubscribes only its token and returns a command-ready connection', async () => {
+            const channel = pool.generateUniqueToken('release-subscription');
+            const first: string[] = [];
+            const second: string[] = [];
+            const onError = (error: Error) => { fixture.errors.push(error); };
+            await pool.subscribe('first', [channel], {
+                onMessage: message => { first.push(message); }, onError
+            });
+            await pool.subscribe('second', [channel], {
+                onMessage: message => { second.push(message); }, onError
+            });
+            await pool.acquire('publisher');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'both']), 2);
+            await waitFor(() => first.length === 1 && second.length === 1, 'Initial subscriptions did not receive messages');
+            await pool.release('first');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'second only']), 1);
+            await waitFor(() => second.length === 2, 'Remaining subscriber stopped receiving messages');
+            assert.deepEqual(first, ['both']);
+            assert.deepEqual(second, ['both', 'second only']);
+            await pool.acquire('first');
+            await pool.unsubscribe('first');
+            assert.equal(await pool.run('first', ['PING']), 'PONG');
+            await pool.release('second');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'nobody']), 0);
+        });
+
+        test('concurrent subscribe/unsubscribe works with an empty idle pool', async t => {
+            const empty = createFixture(backend, 0);
+            t.after(() => closeFixture(empty));
+            const channel = pool.generateUniqueToken('concurrent-subscription');
+            const messages: string[] = [];
+            const handlers: LUT.ISubscriptionHandlers = {
+                onMessage: message => { messages.push(message); },
+                onError: error => { empty.errors.push(error); }
+            };
+            await Promise.all([
+                empty.pool.subscribe('subscriber', [channel], handlers),
+                empty.pool.unsubscribe('subscriber'),
+                empty.pool.release('subscriber')
+            ]);
+            assert.equal(empty.clients.length, 1);
+            await waitFor(() => empty.clients.every(isClosed), 'Unsubscribed zero-idle client was not closed');
+            await pool.acquire('publisher');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'unsubscribed']), 0);
+
+            await empty.pool.subscribe('subscriber', [channel], handlers);
+            assert.equal(empty.clients.length, 2);
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'resubscribed']), 1);
+            await waitFor(() => messages.length === 1, 'Fresh subscription did not deliver');
+            assert.deepEqual(messages, ['resubscribed']);
+            await empty.pool.release('subscriber');
+            await waitFor(() => empty.clients.every(isClosed), 'Released zero-idle subscriber was not closed');
+        });
+
+        test('subscriber ownership and raw-command guards preserve normal command clients', async () => {
+            const channel = pool.generateUniqueToken('subscription-guards');
+            const handlers: LUT.ISubscriptionHandlers = {
+                onMessage: () => { },
+                onError: error => { fixture.errors.push(error); }
+            };
+            await pool.acquire('publisher');
+            await assert.rejects(pool.subscribe('publisher', [channel], handlers), /already acquired/);
+            await pool.subscribe('subscriber', [channel], handlers);
+            await assert.rejects(pool.acquire('subscriber'), /reserved for Pub\/Sub/);
+            await assert.rejects(pool.run('subscriber', ['PING']), /reserved for Pub\/Sub/);
+            await assert.rejects(pool.pipeline('subscriber', [['PING']], false), /reserved for Pub\/Sub/);
+            await assert.rejects(async () => pool.script('subscriber', 'unused.lua', [], []), /reserved for Pub\/Sub/);
+            await assert.rejects(pool.run('publisher', ['SUBSCRIBE', channel]), /Use subscribe\(\)/);
+            for (const transaction of [false, true]) {
+                await assert.rejects(pool.pipeline('publisher', [['PING'], ['psubscribe', '*']], transaction), /Use subscribe\(\)/);
+            }
+            assert.equal(await pool.run('publisher', ['PING']), 'PONG');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'still subscribed']), 1);
+        });
+
+        test('message-handler failures reach onError and subsequent messages still arrive', async () => {
+            const channel = pool.generateUniqueToken('handler-errors');
+            const syncFailure = new Error('sync message handler');
+            const asyncFailure = new Error('async message handler');
+            const errors: Error[] = [];
+            let received = 0;
+            await pool.subscribe('subscriber', [channel], {
+                onMessage: () => {
+                    received++;
+                    if (received === 1) { throw syncFailure; }
+                    if (received === 2) { return Promise.reject(asyncFailure); }
+                },
+                onError: error => { errors.push(error); }
+            });
+            await pool.acquire('publisher');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'first']), 1);
+            await waitFor(() => errors.length === 1, 'Synchronous handler failure was not reported');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'second']), 1);
+            await waitFor(() => errors.length === 2, 'Asynchronous handler failure was not reported');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'third']), 1);
+            await waitFor(() => received === 3, 'Handler failure lost the subscription');
+            assert.deepEqual(errors, [syncFailure, asyncFailure]);
+        });
+
+        test('native reconnect restores channel subscriptions without duplicating delivery', async t => {
+            const reconnecting = createFixture(backend);
+            const expectedErrors: Error[] = [];
+            t.after(() => closeFixture(reconnecting, expectedErrors));
+            await reconnecting.pool.initialize();
+            const channel = pool.generateUniqueToken('reconnect-subscription');
+            const messages: string[] = [];
+            const subscriptionErrors: Error[] = [];
+            await reconnecting.pool.subscribe('subscriber', [channel], {
+                onMessage: message => { messages.push(message); },
+                onError: error => { subscriptionErrors.push(error); }
+            });
+            await pool.acquire('publisher');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'before reconnect']), 1);
+            await waitFor(() => messages.length === 1, 'Initial subscription was not ready');
+            assert.equal(await pool.run('publisher', ['CLIENT', 'KILL', 'TYPE', 'pubsub', 'SKIPME', 'yes']), 1);
+            await waitFor(async () =>
+                await pool.run('publisher', ['PUBLISH', channel, 'after reconnect']) === 1,
+                'Native client did not restore the subscription'
+            );
+            await waitFor(() => messages.length === 2, 'Restored subscriber did not receive exactly one message');
+            assert.deepEqual(messages, ['before reconnect', 'after reconnect']);
+            if (backend === 'RedisClientPool') {
+                assert.ok(reconnecting.errors.length > 0, 'Socket loss was not reported');
+                assert.ok(reconnecting.errors.every(error => error.message === 'Socket closed unexpectedly'));
+                assert.deepEqual(subscriptionErrors, reconnecting.errors);
+                expectedErrors.push(...reconnecting.errors);
+            }
+            else {
+                assert.deepEqual(subscriptionErrors, []);
+                assert.deepEqual(reconnecting.errors, []);
+            }
+        });
+
+        test('async disposal unsubscribes every token and closes subscription connections', async t => {
+            const subscribers = createFixture(backend);
+            t.after(() => closeFixture(subscribers));
+            await subscribers.pool.initialize();
+            const channel = pool.generateUniqueToken('dispose-subscription');
+            const handlers: LUT.ISubscriptionHandlers = {
+                onMessage: () => { },
+                onError: error => { subscribers.errors.push(error); }
+            };
+            await Promise.all([
+                subscribers.pool.subscribe('first', [channel], handlers),
+                subscribers.pool.subscribe('second', [channel], handlers)
+            ]);
+            await pool.acquire('publisher');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'before disposal']), 2);
+            await subscribers.pool[Symbol.asyncDispose]();
+            await waitFor(() => subscribers.clients.every(isClosed), 'Disposal left subscription connections open');
+            assert.equal(await pool.run('publisher', ['PUBLISH', channel, 'after disposal']), 0);
+            assert.deepEqual(await pool.run('publisher', ['PUBSUB', 'NUMSUB', channel]), [channel, 0]);
+            await assert.rejects(subscribers.pool.subscribe('new', [channel], handlers), /shutting down/);
         });
 
         test('initialize makes every preallocated client usable', async () => {

@@ -7,7 +7,25 @@ export interface IRunOptions {
     returnBuffers?: boolean;
 }
 
+export interface ISubscriptionHandlers {
+    /** Messages are UTF-8 strings. Async handler failures are forwarded to onError. */
+    onMessage(message: string, channel: string): void | Promise<void>;
+    /** Handles runtime connection and message-handler errors. Must not throw. */
+    onError(error: Error): void;
+}
+
 export interface IRedisClientPool {
+    /**
+     * Acquires and exclusively reserves a connection for channel Pub/Sub.
+     * Resolves after Redis acknowledges every channel. Do not acquire the token beforehand.
+     * Identical subscriptions are idempotent; changing channels or handlers requires unsubscribe first.
+     */
+    subscribe(token: string, channels: string[], handlers: ISubscriptionHandlers): Promise<void>;
+    /**
+     * Unsubscribes every channel owned by the token, removes handlers, and releases its connection.
+     * Unknown subscription tokens are a no-op. Failed unsubscription discards the connection.
+     */
+    unsubscribe(token: string): Promise<void>;
     /**
      * This method acquires a redis client instance from a pool of redis clients with token as an identifier/handle.
      * @param token A unique string used to acquire a redis client instance against. Treat this as redis client handle.
@@ -15,6 +33,7 @@ export interface IRedisClientPool {
     acquire(token: string): Promise<void>
     /**
      * This method releases the acquired redis client back into the pool.
+     * Subscription-owned tokens are unsubscribed before their connection is released.
      * @param token A unique string used when acquiring client via {@link acquire} method
      */
     release(token: string): Promise<void>

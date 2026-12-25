@@ -1,5 +1,8 @@
+import { EventEmitter } from 'node:events';
 
-interface IIORedisRequiredCommands {
+interface IIORedisRequiredCommands extends Pick<EventEmitter, 'on' | 'off'> {
+    subscribe(...channels: string[]): Promise<unknown>;
+    unsubscribe(...channels: string[]): Promise<unknown>;
     quit(): Promise<void>;
     disconnect(): void;
     multi(commands?: Array<Array<string | Buffer>>): IIORedisBatchCommands;

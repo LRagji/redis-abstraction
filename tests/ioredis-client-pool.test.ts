@@ -14,6 +14,10 @@ describe('IORedisClientPool', () => {
     function createClientClass(construct: sinon.SinonSpy) {
         return class {
             [command: string]: TIORedisCommonCommands[string];
+            subscribe = sinon.stub().resolves();
+            unsubscribe = sinon.stub().resolves();
+            on = sinon.stub().returnsThis();
+            off = sinon.stub().returnsThis();
             quit = sinon.stub().resolves();
             disconnect = sinon.stub();
             multi = sinon.stub();

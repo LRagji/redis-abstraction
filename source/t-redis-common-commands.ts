@@ -1,5 +1,8 @@
+import { EventEmitter } from 'node:events';
 
-interface IRedisRequiredCommands {
+interface IRedisRequiredCommands extends Pick<EventEmitter, 'on' | 'off'> {
+    subscribe(channels: string[], listener: (message: string, channel: string) => void, bufferMode?: false): Promise<void>;
+    unsubscribe(channels: string[], listener: (message: string, channel: string) => void, bufferMode?: false): Promise<void>;
     quit(): Promise<void>;
     close(): Promise<void>;
     connect(): Promise<void>;

@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
-import { IRedisClientPool, IRunOptions } from "./i-redis-client-pool";
+import { IRedisClientPool, IRunOptions, ISubscriptionHandlers } from "./i-redis-client-pool";
 import { TRedisCommonCommands } from './t-redis-common-commands';
+import { RedisSubscriptions, assertRegularCommand } from './redis-subscriptions';
 
 // Node-redis RESP_TYPES.BLOB_STRING is 36; keep the literal to avoid a runtime dependency.
 const RESP_BLOB_STRING = 36;
@@ -13,6 +14,7 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     private poolRedisClients: redisConnectionType[];
     private activeRedisClients: Map<string, redisConnectionType>;
     private pendingAcquisitions = new Map<string, Promise<void>>();
+    private readonly subscriptions: RedisSubscriptions<redisConnectionType>;
 
     constructor(private readonly redisConnectionCreator: () => redisConnectionType, private idlePoolSize = 6,
         private readonly nodeFSModule: typeof fs = fs,
@@ -20,6 +22,29 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
         this.poolRedisClients = Array.from({ length: idlePoolSize }, (_) => redisConnectionCreator());
         this.totalConnectionCounter += idlePoolSize;
         this.activeRedisClients = new Map<string, redisConnectionType>();
+        this.subscriptions = new RedisSubscriptions({
+            isAcquired: token => this.activeRedisClients.has(token) || this.pendingAcquisitions.has(token),
+            acquire: async token => {
+                await this.acquireConnection(token);
+                const client = this.activeRedisClients.get(token);
+                if (client === undefined) {
+                    throw new Error('Failed to acquire Redis subscription connection');
+                }
+                return client;
+            },
+            release: (token, discard) => this.releaseConnection(token, discard),
+            discard: client => this.discardClient(client),
+            attach: (client, _message, error, end) => {
+                client.on('error', error);
+                client.on('end', end);
+                return () => {
+                    client.off('error', error);
+                    client.off('end', end);
+                };
+            },
+            subscribe: async (client, channels, message) => { await client.subscribe(channels, message, false); },
+            unsubscribe: async (client, channels, message) => { await client.unsubscribe(channels, message, false); }
+        });
     }
 
     public async initialize(): Promise<void> {
@@ -28,6 +53,12 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     }
 
     public async acquire(token: string): Promise<void> {
+        this.subscriptions.assertOpen();
+        this.subscriptions.assertNotSubscribed(token);
+        await this.acquireConnection(token);
+    }
+
+    private async acquireConnection(token: string): Promise<void> {
         if (this.activeRedisClients.has(token)) {
             return;
         }
@@ -66,16 +97,36 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     }
 
     public async release(token: string): Promise<void> {
+        if (this.subscriptions.has(token)) {
+            await this.unsubscribe(token);
+            return;
+        }
+        await this.releaseConnection(token);
+    }
+
+    private async releaseConnection(token: string, discard = false): Promise<void> {
         const releasedClient = this.activeRedisClients.get(token);
         if (releasedClient == undefined) {
             return;
         }
         this.activeRedisClients.delete(token);
-        if (this.poolRedisClients.length < this.idlePoolSize) {
+        if (discard) {
+            await this.discardClient(releasedClient);
+        }
+        else if (!discard && this.poolRedisClients.length < this.idlePoolSize) {
             this.poolRedisClients.push(releasedClient);
         }
         else {
             await this.closeClient(releasedClient);
+        }
+    }
+
+    private async discardClient(client: redisConnectionType): Promise<void> {
+        if (typeof client.destroy === 'function') {
+            await client.destroy();
+        }
+        else {
+            await this.closeClient(client);
         }
     }
 
@@ -95,17 +146,31 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     }
 
     public async shutdown(): Promise<void> {
-        await Promise.allSettled(this.pendingAcquisitions.values());
-        const waitHandles = [...this.poolRedisClients, ...Array.from(this.activeRedisClients.values())]
-            .map(async _ => this.closeClient(_));
-        await Promise.allSettled(waitHandles);
+        try {
+            await this.subscriptions.shutdown();
+        }
+        finally {
+            await Promise.allSettled(this.pendingAcquisitions.values());
+            const waitHandles = [...this.poolRedisClients, ...Array.from(this.activeRedisClients.values())]
+                .map(async _ => this.closeClient(_));
+            await Promise.allSettled(waitHandles);
+            this.poolRedisClients = [];
+            this.activeRedisClients.clear();
+            this.totalConnectionCounter = 0;
+        }
+    }
 
-        this.poolRedisClients = [];
-        this.activeRedisClients.clear();
-        this.totalConnectionCounter = 0;
+    public subscribe(token: string, channels: string[], handlers: ISubscriptionHandlers): Promise<void> {
+        return this.subscriptions.subscribe(token, channels, handlers);
+    }
+
+    public unsubscribe(token: string): Promise<void> {
+        return this.subscriptions.unsubscribe(token);
     }
 
     public async run(token: string, commandArgs: Array<string | Buffer>, options?: IRunOptions): Promise<any> {
+        this.subscriptions.assertNotSubscribed(token);
+        assertRegularCommand(commandArgs);
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
@@ -118,7 +183,8 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     }
 
     public async pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction: boolean, options?: IRunOptions): Promise<any> {
-
+        this.subscriptions.assertNotSubscribed(token);
+        commands.forEach(assertRegularCommand);
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
@@ -135,6 +201,7 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
     }
 
     public script(token: string, filePath: string, keys: string[], args: string[]): Promise<any> {
+        this.subscriptions.assertNotSubscribed(token);
         throw new Error("Method not implemented.");
     }
 

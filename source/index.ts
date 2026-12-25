@@ -1,5 +1,5 @@
 //Common Interface
-export { IRedisClientPool, IRunOptions } from './i-redis-client-pool'
+export { IRedisClientPool, IRunOptions, ISubscriptionHandlers } from './i-redis-client-pool'
 
 //Implemented Class for IORedis
 export { IORedisClientPool } from './ioredis-client-pool'
