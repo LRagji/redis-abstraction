@@ -2,16 +2,23 @@
 interface IIORedisRequiredCommands {
     quit(): Promise<void>;
     disconnect(): void;
-    multi(commands: string[][]): this;
-    pipeline(commands: string[][]): this;
-    exec(): Promise<(Error | null | any)[] | null>;
+    multi(commands?: Array<Array<string | Buffer>>): IIORedisBatchCommands;
+    pipeline(commands?: Array<Array<string | Buffer>>): IIORedisBatchCommands;
+    exec(): Promise<TIORedisExecResult>;
     defineCommand(commandName: string, definition: { lua: string }): void;
     call(commandName: string, ...args: any[]): Promise<any>;
+    callBuffer(commandName: string, ...args: any[]): Promise<any>;
+}
+
+interface IIORedisBatchCommands {
+    callBuffer(commandName: string, ...args: any[]): this;
+    exec(): Promise<TIORedisExecResult>;
 }
 
 type TExclusion<T> = {
     [key in Exclude<string, keyof T>]: (argsLength: number, ...args: any[]) => Promise<any>;
 }
+export type TIORedisExecResult = Array<[error: Error | null, result: unknown]> | null;
 
 /**
  * Type representing common commands for ioredis clients

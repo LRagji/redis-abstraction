@@ -7,7 +7,8 @@ interface IRedisRequiredCommands {
     multi(): this;
     exec(): Promise<(Error | null | any)[] | null>;
     execAsPipeline(): Promise<(Error | null | any)[] | null>;
-    sendCommand(args: any[]): Promise<any>;
+    sendCommand(args: any[], options?: any): Promise<any>;
+    withCommandOptions(options: any): any;
 }
 
 type TExclusion<T> = {

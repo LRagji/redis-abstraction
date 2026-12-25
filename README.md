@@ -5,15 +5,15 @@ This package helps to create redis connections in a connection pool fashion, ide
 
 Working of this package is simple it exposes an interface [i-redis-client-pool](https://github.com/LRagji/redis-abstraction/blob/main/source/i-redis-client-pool.ts) which has following methods 
 1. `acquire(token: string): Promise<void>` : Responsible to acquire a connection to redis server in-reference to the unique token provided.
-2. `run(token: string, commandArgs: string[]): Promise<any>` : Responsible to run a redis command in-reference to the unique token acquired before.
+2. `run(token: string, commandArgs: Array<string | Buffer>, options?: IRunOptions): Promise<any>` : Runs a command using the acquired connection. Set `returnBuffers: true` to receive bulk string replies as `Buffer` values; the default is UTF-8 strings.
 3. `release(token: string): Promise<void>` : Responsible to release the acquired connection back into connection pool in-reference to the unique token acquired before.
 
 There are some more supporting methods as given below:
 * `generateUniqueToken(prefix: string): string;` : Generates a unique token for a given prefix, this can be then used to acquire and release connections from pool.
-* `pipeline(token: string, commands: string[][], transaction: boolean): Promise<any>` : Executes a set of commands together either in transaction or just close to one another.
+* `pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction: boolean): Promise<any>` : Executes commands together, either in a transaction or as a pipeline.
 * `script(token: string, filename: string, keys: string[], args: string[]): Promise<any>` : Registers and executes a lua script.
 
-Currently this package only supports ioredis as underneath client library, but in future it may expand to other libraries as well.
+The package has no runtime dependency on either client library. Supply a compatible client factory for the implementation you use.
 
 ## Getting Started
 
@@ -90,6 +90,14 @@ main(pool)
         await pool.release(token);
     }
 ```
+
+For node-redis, request a binary bulk-string reply with:
+
+```typescript
+const value = await pool.run(token, ['get', 'key'], { returnBuffers: true });
+```
+
+The pool supports `await using` through `Symbol.asyncDispose`, which calls `shutdown()`.
 
 ## Built with
 

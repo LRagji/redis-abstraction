@@ -17,12 +17,16 @@ describe('RedisClientPool', () => {
             close: async () => { },
             destroy: () => { },
             sendCommand: async () => { },
+            withCommandOptions: () => mockRedisClient,
             multi: () => ({
+                addCommand: () => { },
                 exec: async () => [],
                 execAsPipeline: async () => []
             }),
             isOpen: true
         } as any);
+        mockRedisClient.connect.resolves();
+        mockRedisClient.withCommandOptions.returns(mockRedisClient as any);
         createClientStub = sandbox.stub().returns(mockRedisClient as any)
     });
 
@@ -40,6 +44,14 @@ describe('RedisClientPool', () => {
         const pool = new RedisClientPool(createClientStub, 5);
         await pool.initialize();
         assert.equal(mockRedisClient.connect.callCount, 5);
+    });
+
+    test('initialize should swallow individual connection errors', async () => {
+        mockRedisClient.connect.onFirstCall().rejects(new Error('connection failed'));
+        const pool = new RedisClientPool(createClientStub, 2);
+
+        await assert.doesNotReject(pool.initialize());
+        assert.equal(mockRedisClient.connect.callCount, 2);
     });
 
     // test('acquire should move client from pool to active', async () => {
@@ -103,11 +115,170 @@ describe('RedisClientPool', () => {
         assert.ok(clientWithoutClose.destroy.notCalled);
     });
 
+    test('release should fall back to destroy when close and quit are unavailable', async () => {
+        const destroyOnlyClient = { connect: sandbox.stub().resolves(), destroy: sandbox.stub() } as any;
+        createClientStub.returns(destroyOnlyClient);
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await pool.acquire('token1');
+        await pool.release('token1');
+
+        sinon.assert.calledOnce(destroyOnlyClient.destroy);
+    });
+
     test('release should handle release of non-existent token', async () => {
         const pool = new RedisClientPool(createClientStub, 0);
         const result = await pool.release('nonexistent');
         assert.equal(result, undefined);
     });
+
+    test('run should pass type mapping when returnBuffers is enabled', async () => {
+        mockRedisClient.sendCommand.resolves(Buffer.from('value'));
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token1');
+
+        const result = await pool.run('token1', ['GET', 'key'], { returnBuffers: true });
+
+        assert.ok(Buffer.isBuffer(result));
+        sinon.assert.calledOnceWithExactly(mockRedisClient.sendCommand, ['GET', 'key'], {
+            typeMapping: { 36: Buffer }
+        });
+    });
+
+    test('run should use default string response mapping', async () => {
+        mockRedisClient.sendCommand.resolves('value');
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token1');
+
+        const result = await pool.run('token1', ['GET', 'key']);
+
+        assert.equal(result, 'value');
+        sinon.assert.calledOnceWithExactly(mockRedisClient.sendCommand, ['GET', 'key']);
+    });
+
+    test('pipeline should pass type mapping when returnBuffers is enabled', async () => {
+        const pipelineContext = {
+            addCommand: sandbox.stub(),
+            exec: sandbox.stub().resolves([Buffer.from('value')]),
+            execAsPipeline: sandbox.stub().resolves([Buffer.from('value')])
+        };
+        mockRedisClient.multi.returns(pipelineContext as any);
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token1');
+
+        const result = await pool.pipeline('token1', [['GET', 'key']], true, { returnBuffers: true });
+
+        sinon.assert.calledOnceWithExactly(mockRedisClient.withCommandOptions, {
+            typeMapping: { 36: Buffer }
+        });
+        sinon.assert.calledOnceWithExactly(pipelineContext.addCommand, ['GET', 'key']);
+        assert.strictEqual(Buffer.isBuffer(result[0]), true);
+    });
+
+    test('pipeline should execute a transaction with default response mapping', async () => {
+        const pipelineContext = {
+            addCommand: sandbox.stub(),
+            exec: sandbox.stub().resolves(['value']),
+            execAsPipeline: sandbox.stub().resolves(['pipeline-value'])
+        };
+        mockRedisClient.multi.returns(pipelineContext as any);
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token1');
+
+        const result = await pool.pipeline('token1', [['GET', 'key']], true);
+
+        assert.deepEqual(result, ['value']);
+        sinon.assert.notCalled(mockRedisClient.withCommandOptions);
+        sinon.assert.calledOnce(pipelineContext.exec);
+    });
+
+    test('pipeline should execute a non-transaction pipeline', async () => {
+        const pipelineContext = {
+            addCommand: sandbox.stub(),
+            exec: sandbox.stub().resolves(['transaction-value']),
+            execAsPipeline: sandbox.stub().resolves(['pipeline-value'])
+        };
+        mockRedisClient.multi.returns(pipelineContext as any);
+        const pool = new RedisClientPool(createClientStub, 1);
+        await pool.acquire('token1');
+
+        const result = await pool.pipeline('token1', [['GET', 'key']], false);
+
+        assert.deepEqual(result, ['pipeline-value']);
+        sinon.assert.calledOnce(pipelineContext.execAsPipeline);
+    });
+
+    test('acquire should reconnect a client that is not open and ready', async () => {
+        (mockRedisClient as any).isOpen = false;
+        (mockRedisClient as any).isReady = false;
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await pool.acquire('token1');
+
+        sinon.assert.calledOnce(mockRedisClient.connect);
+    });
+
+    test('release should return an active client to the idle pool', async () => {
+        const pool = new RedisClientPool(createClientStub, 1);
+
+        await pool.acquire('token1');
+        await pool.release('token1');
+
+        assert.equal(mockRedisClient.close.callCount, 0);
+        assert.equal(mockRedisClient.quit.callCount, 0);
+        assert.equal(mockRedisClient.destroy.callCount, 0);
+    });
+
+    test('shutdown should close pooled and active clients', async () => {
+        const pool = new RedisClientPool(createClientStub, 2);
+        await pool.acquire('token1');
+
+        await pool.shutdown();
+
+        assert.equal(mockRedisClient.close.callCount, 2);
+    });
+
+    test('asyncDispose should delegate to shutdown', async () => {
+        const pool = new RedisClientPool(createClientStub, 1);
+
+        await pool[Symbol.asyncDispose]();
+
+        sinon.assert.calledOnce(mockRedisClient.close);
+    });
+
+    test('run should reject when the token was not acquired', async () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await assert.rejects(
+            pool.run('missing-token', ['GET', 'key']),
+            /Please acquire a client/
+        );
+    });
+
+    test('pipeline should reject when the token was not acquired', async () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        await assert.rejects(
+            pool.pipeline('missing-token', [['GET', 'key']], true),
+            /Please acquire a client/
+        );
+    });
+
+    test('script should report that it is not implemented', async () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        assert.throws(
+            () => pool.script('token1', 'script.lua', [], []),
+            /Method not implemented\./
+        );
+    });
+
+    test('generateUniqueToken should include the supplied prefix', () => {
+        const pool = new RedisClientPool(createClientStub, 0);
+
+        assert.match(pool.generateUniqueToken('test'), /^test-/);
+    });
+
 
     // test('shutdown should close all clients and clear pools', async () => {
     //     await redisClientPool.acquire('token1');

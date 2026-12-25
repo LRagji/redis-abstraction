@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
-import { IRedisClientPool } from "./i-redis-client-pool";
-import { TIORedisCommonCommands } from "./t-ioredis-common-commands";
+import { IRedisClientPool, IRunOptions } from "./i-redis-client-pool";
+import { TIORedisCommonCommands, TIORedisExecResult } from "./t-ioredis-common-commands";
 
 function createInstance<T>(c: new (...args: any) => T, args: any[] = []): T { return new c(...args); }
 
@@ -69,20 +69,41 @@ export class IORedisClientPool<redisConnectionType extends TIORedisCommonCommand
         }
     }
 
-    public async run(token: string, commandArgs: any) {
+    public async run(token: string, commandArgs: Array<string | Buffer>, options?: IRunOptions) {
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        return await redisClient.call(commandArgs.shift(), ...commandArgs);
+        const [commandName, ...args] = commandArgs;
+        if (typeof commandName !== 'string') {
+            throw new Error("Redis command name must be a string");
+        }
+        if (options?.returnBuffers === true) {
+            return await redisClient.callBuffer(commandName, ...args);
+        }
+        return await redisClient.call(commandName, ...args);
     }
 
-    public async pipeline(token: string, commands: string[][], transaction = true) {
+    public async pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction = true, options?: IRunOptions) {
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        const result = (transaction === true ? await redisClient.multi(commands).exec() : await redisClient.pipeline(commands).exec()) ?? [];
+        let result: TIORedisExecResult;
+        if (options?.returnBuffers === true) {
+            const batch = transaction === true ? redisClient.multi([]) : redisClient.pipeline([]);
+            for (const [commandName, ...args] of commands) {
+                if (typeof commandName !== 'string') {
+                    throw new Error("Redis command name must be a string");
+                }
+                batch.callBuffer(commandName, ...args);
+            }
+            result = await batch.exec();
+        }
+        else {
+            result = transaction === true ? await redisClient.multi(commands).exec() : await redisClient.pipeline(commands).exec();
+        }
+        result ??= [];
         return result.map(r => {
             let err = r[0];
             if (err != null) {

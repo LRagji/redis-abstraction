@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
-import { IRedisClientPool } from "./i-redis-client-pool";
+import { IRedisClientPool, IRunOptions } from "./i-redis-client-pool";
 import { TRedisCommonCommands } from './t-redis-common-commands';
+
+// Node-redis RESP_TYPES.BLOB_STRING is 36; keep the literal to avoid a runtime dependency.
+const RESP_BLOB_STRING = 36;
 
 export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> implements IRedisClientPool {
 
@@ -73,22 +76,28 @@ export class RedisClientPool<redisConnectionType extends TRedisCommonCommands> i
         this.totalConnectionCounter = 0;
     }
 
-    public async run(token: string, commandArgs: string[]): Promise<any> {
+    public async run(token: string, commandArgs: Array<string | Buffer>, options?: IRunOptions): Promise<any> {
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
 
+        if (options?.returnBuffers === true) {
+            return await redisClient.sendCommand(commandArgs, { typeMapping: { [RESP_BLOB_STRING]: Buffer } });
+        }
         return await redisClient.sendCommand(commandArgs);
     }
 
-    public async pipeline(token: string, commands: string[][], transaction: boolean): Promise<any> {
+    public async pipeline(token: string, commands: Array<Array<string | Buffer>>, transaction: boolean, options?: IRunOptions): Promise<any> {
 
         const redisClient = this.activeRedisClients.get(token);
         if (redisClient == undefined) {
             throw new Error("Please acquire a client with proper token");
         }
-        const transactionContext = redisClient.multi();
+        const commandClient = options?.returnBuffers === true
+            ? redisClient.withCommandOptions({ typeMapping: { [RESP_BLOB_STRING]: Buffer } })
+            : redisClient;
+        const transactionContext = commandClient.multi();
         for (const cmd of commands) {
             // @ts-ignore
             transactionContext.addCommand(cmd);
