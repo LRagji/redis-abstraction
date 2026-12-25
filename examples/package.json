@@ -12,6 +12,6 @@
   "type": "module",
   "dependencies": {
     "ioredis": "^5.9.2",
-    "redis": "^5.10.0"
+    "redis": "^6.4.0"
   }
 }

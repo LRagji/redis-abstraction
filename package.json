@@ -1,6 +1,6 @@
 {
   "name": "redis-abstraction",
-  "version": "2.0.15",
+  "version": "3.0.0",
   "description": "A Redis client pool with abstraction to different Redis libraries.",
   "main": "index.js",
   "scripts": {
@@ -38,6 +38,21 @@
     "abstraction",
     "Laukik"
   ],
+  "engines": {
+    "node": ">=20.4.0"
+  },
+  "peerDependencies": {
+    "ioredis": "^5.9.2",
+    "redis": "^6.4.0"
+  },
+  "peerDependenciesMeta": {
+    "ioredis": {
+      "optional": true
+    },
+    "redis": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@types/sinon": "^21.0.0",
     "cross-env": "^10.1.0",

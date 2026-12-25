@@ -17,6 +17,23 @@ There are some more supporting methods as given below:
 
 The package has no runtime dependency on either client library. Supply a compatible client factory for the implementation you use.
 
+## Changelog
+
+### 3.0.0
+
+- Requires Node.js 20.4.0 or later, including support for `Symbol.asyncDispose`.
+- When using node-redis, the supported client version is `^6.4.0` (6.4.0 or
+  later within the 6.x major). This is an optional peer dependency; applications
+  using ioredis do not need to install node-redis.
+- When using ioredis, the supported client version is `^5.9.2` (5.9.2 or
+  later within the 5.x major). This is also an optional peer dependency;
+  applications using node-redis do not need to install ioredis.
+- node-redis 5.x is no longer supported: it does not apply buffer mappings to
+  transaction `EXEC` replies. The examples now use the same node-redis version
+  range as the integration tests.
+
+These are client-library requirements, not a minimum Redis server version.
+
 ## Getting Started
 
 1. Install using `npm -i redis-abstraction`
@@ -183,7 +200,9 @@ npm run test-run
 ```
 
 Run `npm test` to build the package, run unit tests, and run the Docker-backed
-integration tests. Docker must be running for the integration tests.
+integration tests. Docker must be running for the integration tests. The
+integration test runner requires Node.js 22.6.0 or later for TypeScript type
+stripping; this is separate from the library's Node.js 20.4.0 runtime minimum.
 
 To run only integration tests against a fresh build:
 
