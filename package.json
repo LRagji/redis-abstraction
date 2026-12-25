@@ -47,7 +47,7 @@
     "run-script-os": "^1.1.6",
     "sinon": "^21.0.1",
     "ts-node": "^10.9.2",
-    "typedoc": "^0.28.16",
+    "typedoc": "^0.28.20",
     "typescript": "^5.9.3"
   }
 }
